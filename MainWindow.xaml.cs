@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using MyBasicNetworkTools.Views;
 
 namespace MyBasicNetworkTools
@@ -18,9 +18,10 @@ namespace MyBasicNetworkTools
             object sender,
             RoutedEventArgs e)
         {
-            MessageBox.Show(
-                "Bạn đang ở Dashboard.",
-                "My Basic Network Tools");
+            // Dashboard là màn hình chính này.
+            // Đưa cửa sổ lên trước.
+            this.Activate();
+            this.Focus();
         }
 
 

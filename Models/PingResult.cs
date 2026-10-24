@@ -1,4 +1,4 @@
-﻿namespace MyBasicNetworkTools.Models
+namespace MyBasicNetworkTools.Models
 {
     public class PingResult
     {
@@ -19,5 +19,11 @@
 
         // Trạng thái
         public string Status { get; set; } = "";
+
+        // ICMP / Win32 status code (ví dụ: 11010 = timeout, 11013 = TTL expired)
+        public uint IcmpStatusCode { get; set; }
+
+        // Raw payload hex dump (hiển thị khi người dùng bật "Show Raw Hex")
+        public string RawHex { get; set; } = "";
     }
 }

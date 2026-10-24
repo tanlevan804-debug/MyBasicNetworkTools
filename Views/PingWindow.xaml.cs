@@ -1,9 +1,12 @@
-﻿using System;
+using System;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using Microsoft.Win32;
 
 using MyBasicNetworkTools.Models;
 using MyBasicNetworkTools.Native;
@@ -315,7 +318,15 @@ namespace MyBasicNetworkTools.Views
                                     : 0,
 
                             Status =
-                                result.Status
+                                result.Status,
+
+                            IcmpStatusCode =
+                                result.IcmpStatus,
+
+                            RawHex =
+                                (ShowRawHexCheckBox.IsChecked == true)
+                                    ? result.RawDataHex
+                                    : ""
                         };
 
 
@@ -499,6 +510,233 @@ namespace MyBasicNetworkTools.Views
 
             StatusText.Text =
                 "Ready";
+        }
+
+
+        // =========================================================
+        // EXPORT TXT
+        // =========================================================
+
+        private void ExportTxtButton_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_results.Count == 0)
+            {
+                MessageBox.Show(
+                    "Chưa có kết quả để export.",
+                    "My Ping",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+
+                return;
+            }
+
+            SaveFileDialog dialog = new()
+            {
+                Title = "Export Ping Results",
+                Filter = "Text File (*.txt)|*.txt",
+                FileName = "ping_results.txt"
+            };
+
+            if (dialog.ShowDialog() != true)
+                return;
+
+            try
+            {
+                StringBuilder sb = new();
+
+                sb.AppendLine("===== Ping Results =====");
+                sb.AppendLine();
+
+                // -----------------------------------------------
+                // Table header
+                // -----------------------------------------------
+                sb.AppendLine(
+                    $"{"Seq",-6}  " +
+                    $"{"IP Address",-18}  " +
+                    $"{"Bytes",-7}  " +
+                    $"{"RTT (ms)",-10}  " +
+                    $"{"TTL",-5}  " +
+                    $"{"ICMP Code",-12}  " +
+                    $"Status");
+
+                sb.AppendLine(
+                    new string('-', 80));
+
+                // -----------------------------------------------
+                // Rows
+                // -----------------------------------------------
+                foreach (PingResult r in _results)
+                {
+                    string rttStr =
+                        r.RTT >= 0
+                            ? $"{r.RTT} ms"
+                            : "-";
+
+                    sb.AppendLine(
+                        $"{r.Sequence,-6}  " +
+                        $"{r.IPAddress,-18}  " +
+                        $"{r.Bytes,-7}  " +
+                        $"{rttStr,-10}  " +
+                        $"{r.TTL,-5}  " +
+                        $"{r.IcmpStatusCode,-12}  " +
+                        $"{r.Status}");
+
+                    if (!string.IsNullOrWhiteSpace(r.RawHex))
+                    {
+                        sb.AppendLine(
+                            $"       Raw Hex: {r.RawHex}");
+                    }
+                }
+
+                sb.AppendLine();
+
+                // -----------------------------------------------
+                // Statistics
+                // -----------------------------------------------
+                int sentCount = _results.Count;
+                int receivedCount = _results.Count(x => x.Status == "Success");
+                int lostCount = sentCount - receivedCount;
+
+                double lossPercent =
+                    sentCount > 0
+                        ? (double)lostCount / sentCount * 100
+                        : 0;
+
+                var successfulRtts =
+                    _results
+                        .Where(x => x.RTT >= 0)
+                        .Select(x => x.RTT)
+                        .ToList();
+
+                sb.AppendLine("===== Statistics =====");
+                sb.AppendLine($"Sent:         {sentCount}");
+                sb.AppendLine($"Received:     {receivedCount}");
+                sb.AppendLine($"Lost:         {lostCount}");
+                sb.AppendLine($"Packet Loss:  {lossPercent:F1}%");
+
+                if (successfulRtts.Count > 0)
+                {
+                    sb.AppendLine(
+                        $"RTT Min:      {successfulRtts.Min()} ms");
+                    sb.AppendLine(
+                        $"RTT Max:      {successfulRtts.Max()} ms");
+                    sb.AppendLine(
+                        $"RTT Average:  {successfulRtts.Average():F1} ms");
+                }
+
+                File.WriteAllText(
+                    dialog.FileName,
+                    sb.ToString(),
+                    Encoding.UTF8);
+
+                MessageBox.Show(
+                    "Export TXT thành công.",
+                    "My Ping",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    ex.Message,
+                    "Export Error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+        }
+
+
+        // =========================================================
+        // EXPORT CSV
+        // =========================================================
+
+        private void ExportCsvButton_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_results.Count == 0)
+            {
+                MessageBox.Show(
+                    "Chưa có kết quả để export.",
+                    "My Ping",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+
+                return;
+            }
+
+            SaveFileDialog dialog = new()
+            {
+                Title = "Export Ping Results",
+                Filter = "CSV File (*.csv)|*.csv",
+                FileName = "ping_results.csv"
+            };
+
+            if (dialog.ShowDialog() != true)
+                return;
+
+            try
+            {
+                StringBuilder csv = new();
+
+                csv.AppendLine(
+                    "Sequence,IP Address,Bytes,RTT (ms),TTL,ICMP Code,Status,Raw Hex");
+
+                foreach (PingResult r in _results)
+                {
+                    csv.AppendLine(
+                        $"{r.Sequence}," +
+                        $"{CsvEscape(r.IPAddress)}," +
+                        $"{r.Bytes}," +
+                        $"{(r.RTT >= 0 ? r.RTT.ToString() : "-")}," +
+                        $"{r.TTL}," +
+                        $"{r.IcmpStatusCode}," +
+                        $"{CsvEscape(r.Status)}," +
+                        $"{CsvEscape(r.RawHex)}");
+                }
+
+                File.WriteAllText(
+                    dialog.FileName,
+                    csv.ToString(),
+                    Encoding.UTF8);
+
+                MessageBox.Show(
+                    "Export CSV thành công.",
+                    "My Ping",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    ex.Message,
+                    "Export Error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+        }
+
+
+        // =========================================================
+        // CSV ESCAPE
+        // =========================================================
+
+        private static string CsvEscape(string? value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return "";
+
+            if (value.Contains(',') ||
+                value.Contains('"') ||
+                value.Contains('\n') ||
+                value.Contains('\r'))
+            {
+                return "\"" + value.Replace("\"", "\"\"") + "\"";
+            }
+
+            return value;
         }
 
 

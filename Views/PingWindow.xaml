@@ -1,4 +1,4 @@
-﻿<Window x:Class="MyBasicNetworkTools.Views.PingWindow"
+<Window x:Class="MyBasicNetworkTools.Views.PingWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="My Ping"
@@ -180,6 +180,18 @@
                               Margin="0,15,0,0"
                               VerticalAlignment="Center"/>
 
+
+                    <!-- SHOW RAW HEX -->
+
+                    <CheckBox x:Name="ShowRawHexCheckBox"
+                              Grid.Row="1"
+                              Grid.Column="1"
+                              Content="Show Raw Hex"
+                              FontWeight="Bold"
+                              Margin="0,15,0,0"
+                              VerticalAlignment="Center"
+                              ToolTip="Hiển thị raw data của ICMP reply để học cấu trúc header"/>
+
                 </Grid>
 
             </Border>
@@ -214,8 +226,24 @@
                         Content="CLEAR"
                         Width="110"
                         Height="40"
+                        Margin="0,0,10,0"
                         FontWeight="Bold"
                         Click="ClearButton_Click"/>
+
+                <Button x:Name="ExportTxtButton"
+                        Content="EXPORT TXT"
+                        Width="120"
+                        Height="40"
+                        Margin="0,0,10,0"
+                        FontWeight="Bold"
+                        Click="ExportTxtButton_Click"/>
+
+                <Button x:Name="ExportCsvButton"
+                        Content="EXPORT CSV"
+                        Width="120"
+                        Height="40"
+                        FontWeight="Bold"
+                        Click="ExportCsvButton_Click"/>
 
             </StackPanel>
 
@@ -295,12 +323,28 @@
                                 Width="80"/>
 
 
+                            <!-- ICMP CODE -->
+
+                            <DataGridTextColumn
+                                Header="ICMP Code"
+                                Binding="{Binding IcmpStatusCode}"
+                                Width="100"/>
+
+
                             <!-- STATUS -->
 
                             <DataGridTextColumn
                                 Header="Status"
                                 Binding="{Binding Status}"
                                 Width="220"/>
+
+
+                            <!-- RAW HEX -->
+
+                            <DataGridTextColumn
+                                Header="Raw Hex (Payload)"
+                                Binding="{Binding RawHex}"
+                                Width="*"/>
 
                         </DataGrid.Columns>
 

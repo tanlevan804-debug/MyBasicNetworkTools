@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -407,7 +407,12 @@ namespace MyBasicNetworkTools.Native
                             reply.Status),
 
                     IcmpStatus =
-                        reply.Status
+                        reply.Status,
+
+                    RawDataHex =
+                        ReadRawDataHex(
+                            reply.Data,
+                            reply.DataSize)
                 };
             }
             finally
@@ -436,6 +441,48 @@ namespace MyBasicNetworkTools.Native
 
                 IcmpCloseHandle(
                     icmpHandle);
+            }
+        }
+
+
+        // =========================================================
+        // READ RAW DATA HEX
+        // =========================================================
+
+        /// <summary>
+        /// Đọc payload bytes từ ICMP reply và chuyển sang hex string.
+        /// Data là con trỏ tới vùng nhớ chứa payload gốc (echo'd back).
+        /// </summary>
+        private static string ReadRawDataHex(
+            IntPtr dataPtr,
+            ushort dataSize)
+        {
+            if (dataPtr == IntPtr.Zero ||
+                dataSize == 0)
+            {
+                return "";
+            }
+
+            try
+            {
+                byte[] data =
+                    new byte[dataSize];
+
+                Marshal.Copy(
+                    dataPtr,
+                    data,
+                    0,
+                    dataSize);
+
+                // Format: "00 01 02 03 ..."
+                return string.Join(
+                    " ",
+                    data.Select(
+                        b => b.ToString("X2")));
+            }
+            catch
+            {
+                return "";
             }
         }
 
@@ -607,5 +654,12 @@ namespace MyBasicNetworkTools.Native
 
         // ICMP / Windows status code
         public uint IcmpStatus { get; set; }
+
+
+        /// <summary>
+        /// Hex dump của payload được echo lại trong ICMP reply.
+        /// Ví dụ: "00 01 02 03 04 ..."
+        /// </summary>
+        public string RawDataHex { get; set; } = "";
     }
 }

@@ -1,4 +1,4 @@
-﻿<Window x:Class="MyBasicNetworkTools.Views.ScanWindow"
+<Window x:Class="MyBasicNetworkTools.Views.ScanWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="My Scan IP"
@@ -110,6 +110,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- Target mode -->
@@ -203,6 +204,25 @@
                          Grid.Row="3"
                          Grid.Column="3"
                          Text="21,22,23,25,53,80,135,139,443,445,3389"/>
+
+                <!-- ETHICAL WARNING -->
+                <Border Grid.Row="4"
+                        Grid.Column="0"
+                        Grid.ColumnSpan="5"
+                        Background="#FFF7ED"
+                        BorderBrush="#F97316"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="8,6"
+                        Margin="3,6,3,2">
+
+                    <TextBlock TextWrapping="Wrap"
+                               Foreground="#C2410C"
+                               FontWeight="SemiBold">
+                        ⚠ Cảnh báo: Chỉ được quét mạng mà bạn có quyền. Việc quét mạng trái phép có thể vi phạm pháp luật. (Only scan networks you are authorized to scan. Unauthorized scanning may violate the law.)
+                    </TextBlock>
+
+                </Border>
 
             </Grid>
         </GroupBox>
