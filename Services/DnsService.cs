@@ -42,9 +42,6 @@ namespace MyBasicNetworkTools.Services
         // EDNS(0)
         private const ushort EDNS_TYPE_OPT = 41;
 
-        // 4096 bytes is the advertised UDP payload size.
-        private const ushort EDNS_UDP_PAYLOAD_SIZE = 4096;
-
         // ============================================================
         // PUBLIC API
         // ============================================================
@@ -55,6 +52,7 @@ namespace MyBasicNetworkTools.Services
             string recordType,
             int timeout = 5000,
             int port = 53,
+            string protocol = "Auto",
             CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(domain))
@@ -104,457 +102,72 @@ namespace MyBasicNetworkTools.Services
                 normalizedDomain = IPv4ToPtr(ptrIp);
             }
 
-            // --------------------------------------------------------
-            // TRANSACTION ID
-            // --------------------------------------------------------
+            // ========================================================
+            // NETWORKCORE.DLL (C++ WINSOCK 2 ENGINE - CHỈ DÙNG DLL)
+            // ========================================================
 
-            ushort transactionId =
-                (ushort)Random.Shared.Next(0, ushort.MaxValue + 1);
+            bool forceTcp = protocol != null &&
+                            protocol.Contains("Force TCP", StringComparison.OrdinalIgnoreCase);
 
-            // --------------------------------------------------------
-            // BUILD DNS REQUEST
-            // --------------------------------------------------------
-
-            byte[] request = BuildDnsRequest(
+            var coreDns = await MyBasicNetworkTools.Native.NetworkCoreNative.DnsQueryAsync(
                 normalizedDomain,
+                dnsIp.ToString(),
                 qtype,
-                transactionId);
+                (ushort)port,
+                timeout,
+                forceTcp,
+                cancellationToken);
 
-            Stopwatch totalWatch = Stopwatch.StartNew();
-
-            // ========================================================
-            // UDP QUERY
-            // ========================================================
-
-            DnsQueryResult udpResult;
-
-            Stopwatch udpWatch = Stopwatch.StartNew();
-
-            try
+            if (coreDns.Success != 1 || coreDns.ResponseLength < 12)
             {
-                udpResult = await QueryUdpAsync(
-                    request,
-                    dnsIp,
-                    port,
-                    timeout,
-                    transactionId,
-                    cancellationToken);
-            }
-            finally
-            {
-                udpWatch.Stop();
-            }
-
-            long udpTime = udpWatch.ElapsedMilliseconds;
-
-            udpResult.UdpQueryTime = udpTime;
-            udpResult.TcpQueryTime = 0;
-            udpResult.TotalQueryTime = udpTime;
-            udpResult.QueryTime = udpTime;
-
-            // ========================================================
-            // TCP FALLBACK
-            // ========================================================
-
-            if (udpResult.Truncated)
-            {
-                Stopwatch tcpWatch = Stopwatch.StartNew();
-
-                DnsQueryResult tcpResult;
-
-                try
-                {
-                    tcpResult = await QueryTcpAsync(
-                        request,
-                        dnsIp,
-                        port,
-                        timeout,
-                        transactionId,
-                        cancellationToken);
-                }
-                finally
-                {
-                    tcpWatch.Stop();
-                }
-
-                long tcpTime = tcpWatch.ElapsedMilliseconds;
-
-                totalWatch.Stop();
-
-                tcpResult.UdpQueryTime = udpTime;
-                tcpResult.TcpQueryTime = tcpTime;
-                tcpResult.TotalQueryTime = totalWatch.ElapsedMilliseconds;
-
-                // QueryTime = tổng thời gian thực tế
-                tcpResult.QueryTime = tcpResult.TotalQueryTime;
-
-                return tcpResult;
-            }
-
-            totalWatch.Stop();
-
-            udpResult.TotalQueryTime =
-                totalWatch.ElapsedMilliseconds;
-
-            udpResult.QueryTime =
-                udpResult.TotalQueryTime;
-
-            return udpResult;
-        }
-
-        // ============================================================
-        // UDP QUERY
-        // ============================================================
-
-        private async Task<DnsQueryResult> QueryUdpAsync(
-            byte[] request,
-            IPAddress dnsServer,
-            int port,
-            int timeout,
-            ushort expectedTransactionId,
-            CancellationToken cancellationToken)
-        {
-            using UdpClient client =
-                new(AddressFamily.InterNetwork);
-
-            IPEndPoint serverEndPoint =
-                new(dnsServer, port);
-
-            using CancellationTokenSource timeoutCts =
-                new(timeout);
-
-            using CancellationTokenSource linkedCts =
-                CancellationTokenSource.CreateLinkedTokenSource(
-                    cancellationToken,
-                    timeoutCts.Token);
-
-            Stopwatch watch = Stopwatch.StartNew();
-
-            try
-            {
-                await client.SendAsync(
-                    request,
-                    request.Length,
-                    serverEndPoint);
-
-                UdpReceiveResult response =
-                    await client.ReceiveAsync(
-                        linkedCts.Token);
-
-                watch.Stop();
-
-                // ----------------------------------------------------
-                // SOURCE VALIDATION
-                // ----------------------------------------------------
-
-                if (!response.RemoteEndPoint.Address.Equals(dnsServer) ||
-                    response.RemoteEndPoint.Port != port)
-                {
-                    throw new InvalidOperationException(
-                        "DNS response đến từ server không hợp lệ.");
-                }
-
-                if (response.Buffer.Length < 12)
-                {
-                    throw new InvalidOperationException(
-                        "DNS response quá ngắn: thiếu DNS Header.");
-                }
-
-                DnsQueryResult result =
-                    ParseDnsResponse(
-                        response.Buffer,
-                        expectedTransactionId);
-
-                result.DnsServer = dnsServer.ToString();
-                result.Protocol = "UDP";
-                result.RawPacketHex =
-                    BytesToHex(response.Buffer);
-
-                result.UdpQueryTime =
-                    watch.ElapsedMilliseconds;
-
-                return result;
-            }
-            catch (OperationCanceledException)
-            {
-                watch.Stop();
-
-                if (cancellationToken.IsCancellationRequested)
-                    throw;
-
-                throw new TimeoutException(
-                    $"DNS UDP request timeout sau {timeout} ms.");
-            }
-            catch (SocketException ex)
-            {
-                watch.Stop();
-
                 throw new InvalidOperationException(
-                    $"DNS UDP socket error: {ex.Message}",
-                    ex);
+                    $"NetworkCore.dll DNS Query thất bại (WSA Error: {coreDns.WsaError}).");
             }
-        }
 
-        // ============================================================
-        // TCP QUERY
-        // ============================================================
+            byte[] queryBytes = coreDns.QueryPacket.Take(coreDns.QueryLength).ToArray();
+            byte[] respBytes = coreDns.ResponsePacket.Take(coreDns.ResponseLength).ToArray();
 
-        private async Task<DnsQueryResult> QueryTcpAsync(
-            byte[] request,
-            IPAddress dnsServer,
-            int port,
-            int timeout,
-            ushort expectedTransactionId,
-            CancellationToken cancellationToken)
-        {
-            using TcpClient client =
-                new(AddressFamily.InterNetwork);
+            // Đọc Header/Flags/Questions và giải mã bản ghi DNS trực tiếp trong NetworkCore.dll
+            DnsQueryResult coreParsed = ParseDnsResponse(respBytes, coreDns.TransactionId);
+            var nativeRecords = MyBasicNetworkTools.Native.NetworkCoreNative.ParseDnsRecords(respBytes);
 
-            using CancellationTokenSource timeoutCts =
-                new(timeout);
-
-            using CancellationTokenSource linkedCts =
-                CancellationTokenSource.CreateLinkedTokenSource(
-                    cancellationToken,
-                    timeoutCts.Token);
-
-            Stopwatch watch = Stopwatch.StartNew();
-
-            try
+            foreach (var rec in nativeRecords)
             {
-                await client.ConnectAsync(
-                    dnsServer,
-                    port,
-                    linkedCts.Token);
-
-                NetworkStream stream =
-                    client.GetStream();
-
-                // ----------------------------------------------------
-                // TCP DNS:
-                //
-                // 2 bytes length
-                // + DNS message
-                // ----------------------------------------------------
-
-                if (request.Length > ushort.MaxValue)
+                if (rec.Type == EDNS_TYPE_OPT)
                 {
-                    throw new InvalidOperationException(
-                        "DNS request quá lớn cho TCP DNS.");
+                    coreParsed.EdnsPresent = true;
+                    coreParsed.EdnsUdpPayloadSize = rec.Class;
+                    coreParsed.EdnsExtendedRCode = (int)((rec.Ttl >> 24) & 0xFF);
+                    coreParsed.EdnsVersion = (int)((rec.Ttl >> 16) & 0xFF);
+                    coreParsed.EdnsFlags = (ushort)(rec.Ttl & 0xFFFF);
                 }
 
-                byte[] tcpRequest =
-                    new byte[2 + request.Length];
-
-                tcpRequest[0] =
-                    (byte)(request.Length >> 8);
-
-                tcpRequest[1] =
-                    (byte)(request.Length & 0xFF);
-
-                Buffer.BlockCopy(
-                    request,
-                    0,
-                    tcpRequest,
-                    2,
-                    request.Length);
-
-                await stream.WriteAsync(
-                    tcpRequest,
-                    linkedCts.Token);
-
-                await stream.FlushAsync(
-                    linkedCts.Token);
-
-                // ----------------------------------------------------
-                // READ 2-BYTE LENGTH
-                // ----------------------------------------------------
-
-                byte[] lengthBuffer = new byte[2];
-
-                await ReadExactAsync(
-                    stream,
-                    lengthBuffer,
-                    linkedCts.Token);
-
-                int responseLength =
-                    (lengthBuffer[0] << 8) |
-                    lengthBuffer[1];
-
-                if (responseLength < 12)
+                coreParsed.Records.Add(new DnsRecord
                 {
-                    throw new InvalidOperationException(
-                        "DNS TCP response quá ngắn.");
-                }
-
-                byte[] response =
-                    new byte[responseLength];
-
-                await ReadExactAsync(
-                    stream,
-                    response,
-                    linkedCts.Token);
-
-                watch.Stop();
-
-                DnsQueryResult result =
-                    ParseDnsResponse(
-                        response,
-                        expectedTransactionId);
-
-                result.DnsServer =
-                    dnsServer.ToString();
-
-                result.Protocol = "TCP";
-
-                result.RawPacketHex =
-                    BytesToHex(response);
-
-                result.TcpQueryTime =
-                    watch.ElapsedMilliseconds;
-
-                return result;
+                    Section = rec.Section,
+                    RecordType = rec.TypeName,
+                    RecordTypeCode = rec.Type,
+                    Name = rec.Name,
+                    Value = rec.Value,
+                    TTL = rec.Ttl,
+                    Class = rec.Class
+                });
             }
-            catch (OperationCanceledException)
-            {
-                watch.Stop();
 
-                if (cancellationToken.IsCancellationRequested)
-                    throw;
+            coreParsed.Protocol = forceTcp
+                ? "NetworkCore.dll (TCP)"
+                : (coreDns.UsedTcpFallback == 1
+                    ? "NetworkCore.dll (UDP -> TCP Fallback)"
+                    : "NetworkCore.dll (UDP)");
+            coreParsed.RawQueryHex = BytesToHex(queryBytes);
+            coreParsed.RawPacketHex = BytesToHex(respBytes);
+            coreParsed.TotalQueryTime = (long)Math.Round(coreDns.RttMs);
+            coreParsed.QueryTime = coreParsed.TotalQueryTime;
+            coreParsed.UdpQueryTime = (forceTcp || coreDns.UsedTcpFallback == 1) ? 0 : coreParsed.TotalQueryTime;
+            coreParsed.TcpQueryTime = (forceTcp || coreDns.UsedTcpFallback == 1) ? coreParsed.TotalQueryTime : 0;
 
-                throw new TimeoutException(
-                    $"DNS TCP request timeout sau {timeout} ms.");
-            }
-            catch (SocketException ex)
-            {
-                watch.Stop();
-
-                throw new InvalidOperationException(
-                    $"DNS TCP socket error: {ex.Message}",
-                    ex);
-            }
+            return coreParsed;
         }
-
-        // ============================================================
-        // READ EXACT NUMBER OF BYTES
-        // ============================================================
-
-        private static async Task ReadExactAsync(
-            NetworkStream stream,
-            byte[] buffer,
-            CancellationToken cancellationToken)
-        {
-            int totalRead = 0;
-
-            while (totalRead < buffer.Length)
-            {
-                int read =
-                    await stream.ReadAsync(
-                        buffer.AsMemory(
-                            totalRead,
-                            buffer.Length - totalRead),
-                        cancellationToken);
-
-                if (read == 0)
-                {
-                    throw new InvalidOperationException(
-                        "DNS TCP connection bị đóng trước khi nhận đủ dữ liệu.");
-                }
-
-                totalRead += read;
-            }
-        }
-
-        // ============================================================
-        // BUILD DNS REQUEST + EDNS(0)
-        // ============================================================
-
-        private static byte[] BuildDnsRequest(
-            string domain,
-            ushort qtype,
-            ushort transactionId)
-        {
-            List<byte> packet = new();
-
-            // --------------------------------------------------------
-            // DNS HEADER
-            // --------------------------------------------------------
-
-            WriteUInt16(packet, transactionId);
-
-            // Flags:
-            //
-            // QR = 0
-            // Opcode = 0
-            // AA = 0
-            // TC = 0
-            // RD = 1
-            // RA = 0
-            //
-            ushort flags = 0x0100;
-
-            WriteUInt16(packet, flags);
-
-            // QDCOUNT = 1
-            WriteUInt16(packet, 1);
-
-            // ANCOUNT = 0
-            WriteUInt16(packet, 0);
-
-            // NSCOUNT = 0
-            WriteUInt16(packet, 0);
-
-            // ARCOUNT = 1
-            //
-            // Vì có EDNS OPT.
-            //
-            WriteUInt16(packet, 1);
-
-            // --------------------------------------------------------
-            // QUESTION
-            // --------------------------------------------------------
-
-            WriteDnsName(packet, domain);
-
-            // QTYPE
-            WriteUInt16(packet, qtype);
-
-            // QCLASS = IN
-            WriteUInt16(packet, DNS_CLASS_IN);
-
-            // --------------------------------------------------------
-            // EDNS(0) OPT RECORD
-            //
-            // NAME = root = 0
-            // TYPE = 41
-            // CLASS = UDP payload size
-            // TTL = extended RCODE/version/flags
-            // RDLEN = 0
-            // --------------------------------------------------------
-
-            packet.Add(0x00);
-
-            // TYPE = OPT (41)
-            WriteUInt16(packet, EDNS_TYPE_OPT);
-
-            // CLASS = UDP payload size
-            WriteUInt16(
-                packet,
-                EDNS_UDP_PAYLOAD_SIZE);
-
-            // Extended RCODE = 0
-            // Version = 0
-            // Flags = 0
-            WriteUInt32(packet, 0);
-
-            // RDLEN = 0
-            WriteUInt16(packet, 0);
-
-            return packet.ToArray();
-        }
-
-        // ============================================================
-        // PARSE DNS RESPONSE
         // ============================================================
 
         private static DnsQueryResult ParseDnsResponse(
@@ -721,594 +334,11 @@ namespace MyBasicNetworkTools.Services
                     });
             }
 
-            // ========================================================
-            // ANSWER
-            // ========================================================
-
-            ParseRecords(
-                packet,
-                ref offset,
-                answerCount,
-                "Answer",
-                result);
-
-            // ========================================================
-            // AUTHORITY
-            // ========================================================
-
-            ParseRecords(
-                packet,
-                ref offset,
-                authorityCount,
-                "Authority",
-                result);
-
-            // ========================================================
-            // ADDITIONAL
-            // ========================================================
-
-            ParseRecords(
-                packet,
-                ref offset,
-                additionalCount,
-                "Additional",
-                result);
-
             return result;
         }
 
         // ============================================================
-        // PARSE RECORDS
-        // ============================================================
-
-        private static void ParseRecords(
-            byte[] packet,
-            ref int offset,
-            ushort count,
-            string section,
-            DnsQueryResult result)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                if (offset >= packet.Length)
-                {
-                    throw new InvalidOperationException(
-                        $"DNS packet bị thiếu dữ liệu ở {section} section.");
-                }
-
-                string name =
-                    ReadDnsName(packet, ref offset);
-
-                EnsureBytesAvailable(
-                    packet,
-                    offset,
-                    10,
-                    $"{section} Record Header");
-
-                ushort type =
-                    ReadUInt16(packet, ref offset);
-
-                ushort dnsClass =
-                    ReadUInt16(packet, ref offset);
-
-                uint ttl =
-                    ReadUInt32(packet, ref offset);
-
-                ushort rdLength =
-                    ReadUInt16(packet, ref offset);
-
-                EnsureBytesAvailable(
-                    packet,
-                    offset,
-                    rdLength,
-                    $"{section} RDATA");
-
-                int rdataOffset = offset;
-
-                string value;
-
-                // ----------------------------------------------------
-                // EDNS OPT
-                // ----------------------------------------------------
-
-                if (type == EDNS_TYPE_OPT)
-                {
-                    value =
-                        ParseOptRecord(
-                            packet,
-                            rdataOffset,
-                            rdLength,
-                            dnsClass,
-                            ttl);
-                }
-                else
-                {
-                    value =
-                        ParseRecordValue(
-                            packet,
-                            rdataOffset,
-                            rdLength,
-                            type);
-                }
-
-                // Move offset after RDATA
-                offset += rdLength;
-
-                DnsRecord record = new()
-                {
-                    RecordType =
-                        GetRecordTypeName(type),
-
-                    RecordTypeCode = type,
-
-                    Name = name,
-
-                    Value = value,
-
-                    TTL = ttl,
-
-                    Section = section,
-
-                    Class = dnsClass
-                };
-
-                result.Records.Add(record);
-
-                // ----------------------------------------------------
-                // Save EDNS information
-                // ----------------------------------------------------
-
-                if (type == EDNS_TYPE_OPT)
-                {
-                    result.EdnsPresent = true;
-
-                    result.EdnsUdpPayloadSize =
-                        dnsClass;
-
-                    result.EdnsExtendedRCode =
-                        (int)((ttl >> 24) & 0xFF);
-
-                    result.EdnsVersion =
-                        (int)((ttl >> 16) & 0xFF);
-
-                    result.EdnsFlags =
-                        (ushort)(ttl & 0xFFFF);
-                }
-            }
-        }
-
-        // ============================================================
-        // PARSE EDNS OPT
-        // ============================================================
-
-        private static string ParseOptRecord(
-            byte[] packet,
-            int offset,
-            int length,
-            ushort udpPayloadSize,
-            uint ttl)
-        {
-            int extendedRCode =
-                (int)((ttl >> 24) & 0xFF);
-
-            int version =
-                (int)((ttl >> 16) & 0xFF);
-
-            ushort flags =
-                (ushort)(ttl & 0xFFFF);
-
-            List<string> parts = new()
-            {
-                $"UDP Payload={udpPayloadSize}",
-                $"Extended RCODE={extendedRCode}",
-                $"Version={version}",
-                $"Flags=0x{flags:X4}"
-            };
-
-            // --------------------------------------------------------
-            // Parse EDNS options
-            //
-            // Option:
-            // 2 bytes code
-            // 2 bytes length
-            // N bytes data
-            // --------------------------------------------------------
-
-            int end = offset + length;
-
-            while (offset < end)
-            {
-                if (end - offset < 4)
-                {
-                    throw new InvalidOperationException(
-                        "EDNS OPT option bị thiếu header.");
-                }
-
-                ushort optionCode =
-                    ReadUInt16(packet, ref offset);
-
-                ushort optionLength =
-                    ReadUInt16(packet, ref offset);
-
-                if (optionLength >
-                    end - offset)
-                {
-                    throw new InvalidOperationException(
-                        "EDNS OPT option có length vượt quá packet.");
-                }
-
-                byte[] optionData =
-                    new byte[optionLength];
-
-                Buffer.BlockCopy(
-                    packet,
-                    offset,
-                    optionData,
-                    0,
-                    optionLength);
-
-                offset += optionLength;
-
-                parts.Add(
-                    $"Option {optionCode}: {BytesToHex(optionData)}");
-            }
-
-            return string.Join("; ", parts);
-        }
-
-        // ============================================================
-        // PARSE RDATA
-        // ============================================================
-
-        private static string ParseRecordValue(
-            byte[] packet,
-            int offset,
-            int length,
-            ushort type)
-        {
-            switch (type)
-            {
-                // ----------------------------------------------------
-                // A
-                // ----------------------------------------------------
-
-                case 1:
-                    if (length != 4)
-                    {
-                        return $"Invalid A RDATA length={length}";
-                    }
-
-                    return new IPAddress(
-                        packet.Skip(offset)
-                              .Take(4)
-                              .ToArray())
-                        .ToString();
-
-                // ----------------------------------------------------
-                // NS
-                // ----------------------------------------------------
-
-                case 2:
-                    {
-                        int nameOffset = offset;
-
-                        return ReadDnsName(
-                            packet,
-                            ref nameOffset);
-                    }
-
-                // ----------------------------------------------------
-                // CNAME
-                // ----------------------------------------------------
-
-                case 5:
-                    {
-                        int nameOffset = offset;
-
-                        return ReadDnsName(
-                            packet,
-                            ref nameOffset);
-                    }
-
-                // ----------------------------------------------------
-                // SOA
-                // ----------------------------------------------------
-
-                case 6:
-                    return ParseSoaRecord(
-                        packet,
-                        offset,
-                        length);
-
-                // ----------------------------------------------------
-                // PTR
-                // ----------------------------------------------------
-
-                case 12:
-                    {
-                        int nameOffset = offset;
-
-                        return ReadDnsName(
-                            packet,
-                            ref nameOffset);
-                    }
-
-                // ----------------------------------------------------
-                // MX
-                // ----------------------------------------------------
-
-                case 15:
-                    return ParseMxRecord(
-                        packet,
-                        offset,
-                        length);
-
-                // ----------------------------------------------------
-                // TXT
-                // ----------------------------------------------------
-
-                case 16:
-                    return ParseTxtRecord(
-                        packet,
-                        offset,
-                        length);
-
-                // ----------------------------------------------------
-                // AAAA
-                // ----------------------------------------------------
-
-                case 28:
-                    if (length != 16)
-                    {
-                        return $"Invalid AAAA RDATA length={length}";
-                    }
-
-                    return new IPAddress(
-                        packet.Skip(offset)
-                              .Take(16)
-                              .ToArray())
-                        .ToString();
-
-                // ----------------------------------------------------
-                // SRV
-                // ----------------------------------------------------
-
-                case 33:
-                    return ParseSrvRecord(
-                        packet,
-                        offset,
-                        length);
-
-                // ----------------------------------------------------
-                // DNAME
-                // ----------------------------------------------------
-
-                case 39:
-                    {
-                        int nameOffset = offset;
-
-                        return ReadDnsName(
-                            packet,
-                            ref nameOffset);
-                    }
-
-                // ----------------------------------------------------
-                // ANY
-                // ----------------------------------------------------
-
-                case 255:
-                    return BytesToHex(
-                        packet,
-                        offset,
-                        length);
-
-                // ----------------------------------------------------
-                // Unknown
-                // ----------------------------------------------------
-
-                default:
-                    return BytesToHex(
-                        packet,
-                        offset,
-                        length);
-            }
-        }
-
-        // ============================================================
-        // SOA
-        // ============================================================
-
-        private static string ParseSoaRecord(
-            byte[] packet,
-            int offset,
-            int length)
-        {
-            int start = offset;
-            int end = offset + length;
-
-            if (end > packet.Length)
-            {
-                throw new InvalidOperationException(
-                    "SOA RDATA vượt quá packet.");
-            }
-
-            int nameOffset = offset;
-
-            string primaryNs =
-                ReadDnsName(
-                    packet,
-                    ref nameOffset);
-
-            offset = nameOffset;
-
-            string responsible =
-                ReadDnsName(
-                    packet,
-                    ref offset);
-
-            if (end - offset < 20)
-            {
-                throw new InvalidOperationException(
-                    "SOA RDATA thiếu 5 trường số.");
-            }
-
-            uint serial =
-                ReadUInt32(packet, ref offset);
-
-            uint refresh =
-                ReadUInt32(packet, ref offset);
-
-            uint retry =
-                ReadUInt32(packet, ref offset);
-
-            uint expire =
-                ReadUInt32(packet, ref offset);
-
-            uint minimum =
-                ReadUInt32(packet, ref offset);
-
-            return
-                $"Primary NS={primaryNs}; " +
-                $"Responsible={responsible}; " +
-                $"Serial={serial}; " +
-                $"Refresh={refresh}; " +
-                $"Retry={retry}; " +
-                $"Expire={expire}; " +
-                $"Minimum={minimum}";
-        }
-
-        // ============================================================
-        // MX
-        // ============================================================
-
-        private static string ParseMxRecord(
-            byte[] packet,
-            int offset,
-            int length)
-        {
-            if (length < 3)
-            {
-                return "Invalid MX RDATA";
-            }
-
-            int end = offset + length;
-
-            ushort preference =
-                ReadUInt16(packet, ref offset);
-
-            string exchange =
-                ReadDnsName(
-                    packet,
-                    ref offset);
-
-            if (offset > end)
-            {
-                throw new InvalidOperationException(
-                    "MX RDATA vượt quá giới hạn.");
-            }
-
-            return
-                $"Preference={preference}; " +
-                $"Exchange={exchange}";
-        }
-
-        // ============================================================
-        // TXT
-        // ============================================================
-
-        private static string ParseTxtRecord(
-            byte[] packet,
-            int offset,
-            int length)
-        {
-            int end = offset + length;
-
-            List<string> strings = new();
-
-            while (offset < end)
-            {
-                int stringLength =
-                    packet[offset++];
-
-                if (stringLength >
-                    end - offset)
-                {
-                    throw new InvalidOperationException(
-                        "TXT string length vượt quá RDATA.");
-                }
-
-                string text =
-                    Encoding.UTF8.GetString(
-                        packet,
-                        offset,
-                        stringLength);
-
-                strings.Add(text);
-
-                offset += stringLength;
-            }
-
-            return string.Join(" ", strings);
-        }
-
-        // ============================================================
-        // SRV
-        // ============================================================
-
-        private static string ParseSrvRecord(
-            byte[] packet,
-            int offset,
-            int length)
-        {
-            if (length < 7)
-            {
-                return "Invalid SRV RDATA";
-            }
-
-            int end = offset + length;
-
-            ushort priority =
-                ReadUInt16(packet, ref offset);
-
-            ushort weight =
-                ReadUInt16(packet, ref offset);
-
-            ushort port =
-                ReadUInt16(packet, ref offset);
-
-            string target =
-                ReadDnsName(
-                    packet,
-                    ref offset);
-
-            if (offset > end)
-            {
-                throw new InvalidOperationException(
-                    "SRV RDATA vượt quá giới hạn.");
-            }
-
-            return
-                $"Priority={priority}; " +
-                $"Weight={weight}; " +
-                $"Port={port}; " +
-                $"Target={target}";
-        }
-
-        // ============================================================
-        // SAFE DNS NAME PARSER
-        //
-        // Supports:
-        //   Normal labels
-        //   Compression pointer
-        //
-        // Protects against:
-        //   Invalid offset
-        //   Label > 63
-        //   Name > 255
-        //   Pointer outside packet
-        //   Pointer loop
-        //   Excessive pointer jumps
-        //   Malformed termination
+        // READ DNS NAME (DECODE 0xC0 POINTER COMPRESSION)
         // ============================================================
 
         private static string ReadDnsName(
@@ -1514,51 +544,6 @@ namespace MyBasicNetworkTools.Services
         }
 
         // ============================================================
-        // WRITE DNS NAME
-        // ============================================================
-
-        private static void WriteDnsName(
-            List<byte> packet,
-            string domain)
-        {
-            if (string.IsNullOrWhiteSpace(domain))
-                throw new ArgumentException(
-                    "Domain không hợp lệ.");
-
-            if (domain == ".")
-            {
-                packet.Add(0);
-                return;
-            }
-
-            string trimmed =
-                domain.Trim().TrimEnd('.');
-
-            string[] labels =
-                trimmed.Split(
-                    '.',
-                    StringSplitOptions.RemoveEmptyEntries);
-
-            foreach (string label in labels)
-            {
-                byte[] bytes =
-                    Encoding.ASCII.GetBytes(label);
-
-                if (bytes.Length > 63)
-                {
-                    throw new ArgumentException(
-                        $"DNS label '{label}' vượt quá 63 bytes.");
-                }
-
-                packet.Add((byte)bytes.Length);
-
-                packet.AddRange(bytes);
-            }
-
-            // Root terminator
-            packet.Add(0);
-        }
-
         // ============================================================
         // IDN / PUNYCODE
         // ============================================================
@@ -1730,82 +715,19 @@ namespace MyBasicNetworkTools.Services
         }
 
         // ============================================================
-        // READ UINT32
-        // ============================================================
-
-        private static uint ReadUInt32(
-            byte[] packet,
-            ref int offset)
-        {
-            EnsureBytesAvailable(
-                packet,
-                offset,
-                4,
-                "UInt32");
-
-            uint value =
-                ((uint)packet[offset] << 24) |
-                ((uint)packet[offset + 1] << 16) |
-                ((uint)packet[offset + 2] << 8) |
-                packet[offset + 3];
-
-            offset += 4;
-
-            return value;
-        }
-
-        // ============================================================
-        // WRITE UINT16
-        // ============================================================
-
-        private static void WriteUInt16(
-            List<byte> packet,
-            ushort value)
-        {
-            packet.Add(
-                (byte)(value >> 8));
-
-            packet.Add(
-                (byte)(value & 0xFF));
-        }
-
-        // ============================================================
-        // WRITE UINT32
-        // ============================================================
-
-        private static void WriteUInt32(
-            List<byte> packet,
-            uint value)
-        {
-            packet.Add(
-                (byte)(value >> 24));
-
-            packet.Add(
-                (byte)(value >> 16));
-
-            packet.Add(
-                (byte)(value >> 8));
-
-            packet.Add(
-                (byte)value);
-        }
-
-        // ============================================================
-        // CHECK BUFFER
+        // BOUNDS CHECK
         // ============================================================
 
         private static void EnsureBytesAvailable(
             byte[] packet,
             int offset,
-            int required,
-            string section)
+            int requiredBytes,
+            string context)
         {
-            if (offset < 0 ||
-                required < 0 ||
-                offset > packet.Length - required)
+            if (offset < 0 || offset + requiredBytes > packet.Length)
             {
                 throw new InvalidOperationException(
-                    $"DNS packet bị thiếu dữ liệu tại {section}.");
+                    $"DNS packet bị thiếu dữ liệu khi đọc {context} (offset={offset}, required={requiredBytes}, length={packet.Length}).");
             }
         }
 
@@ -1935,6 +857,8 @@ namespace MyBasicNetworkTools.Services
         // ------------------------------------------------------------
         // RAW PACKET
         // ------------------------------------------------------------
+
+        public string RawQueryHex { get; set; } = "";
 
         public string RawPacketHex { get; set; } = "";
     }

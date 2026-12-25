@@ -1,9 +1,9 @@
-﻿<Window x:Class="MyBasicNetworkTools.Views.DnsWindow"
+<Window x:Class="MyBasicNetworkTools.Views.DnsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="My DNS Query"
-        Height="850"
-        Width="1300"
+        Height="700"
+        Width="1100"
         WindowStartupLocation="CenterScreen">
 
     <Grid Background="#F1F5F9">
@@ -35,7 +35,7 @@
         <!-- ===================================================== -->
 
         <Grid Grid.Row="1"
-              Margin="25">
+              Margin="20,15">
 
             <Grid.RowDefinitions>
 
@@ -45,14 +45,14 @@
                 <!-- DNS HEADER -->
                 <RowDefinition Height="Auto"/>
 
-                <!-- RECORD TABLE -->
-                <RowDefinition Height="*"/>
+                <!-- RECORD TABLE — chiếm phần còn lại, ít nhất 120px -->
+                <RowDefinition Height="*" MinHeight="120"/>
 
                 <!-- INFORMATION -->
                 <RowDefinition Height="Auto"/>
 
-                <!-- RAW PACKET -->
-                <RowDefinition Height="150"/>
+                <!-- RAW PACKET — thu gọn còn 120px -->
+                <RowDefinition Height="120"/>
 
             </Grid.RowDefinitions>
 
@@ -64,8 +64,8 @@
             <Border Grid.Row="0"
                     Background="White"
                     CornerRadius="8"
-                    Padding="18"
-                    Margin="0,0,0,12">
+                    Padding="18,10"
+                    Margin="0,0,0,8">
 
                 <Grid>
 
@@ -76,17 +76,19 @@
 
                     <Grid.ColumnDefinitions>
 
-                        <ColumnDefinition Width="80"/>
+                        <ColumnDefinition Width="70"/>
                         <ColumnDefinition Width="*"/>
 
-                        <ColumnDefinition Width="95"/>
-                        <ColumnDefinition Width="145"/>
+                        <ColumnDefinition Width="90"/>
+                        <ColumnDefinition Width="170"/>
 
-                        <ColumnDefinition Width="70"/>
-                        <ColumnDefinition Width="120"/>
+                        <ColumnDefinition Width="65"/>
+                        <ColumnDefinition Width="100"/>
 
+                        <ColumnDefinition Width="50"/>
                         <ColumnDefinition Width="70"/>
-                        <ColumnDefinition Width="80"/>
+
+                        <ColumnDefinition Width="Auto"/>
 
                     </Grid.ColumnDefinitions>
 
@@ -104,7 +106,8 @@
                              Grid.Column="1"
                              Height="32"
                              Margin="5"
-                             Text="google.com"/>
+                             Text="google.com"
+                             ToolTip="Tên miền (ví dụ: google.com) hoặc địa chỉ IPv4 khi tra cứu PTR nghịch"/>
 
 
                     <!-- DNS SERVER -->
@@ -114,18 +117,21 @@
                                Text="DNS Server:"
                                FontWeight="Bold"
                                VerticalAlignment="Center"
-                               Margin="10,0,0,0"/>
+                               Margin="8,0,0,0"/>
 
                     <ComboBox x:Name="DnsServerComboBox"
                               Grid.Row="0"
                               Grid.Column="3"
                               Height="32"
                               Margin="5"
-                              SelectedIndex="0">
+                              IsEditable="True"
+                              SelectedIndex="0"
+                              ToolTip="Máy chủ DNS (chọn DNS hệ thống hoặc 8.8.8.8, 1.1.1.1 hoặc tự nhập IP)">
 
-                        <ComboBoxItem Content="8.8.8.8"/>
-                        <ComboBoxItem Content="1.1.1.1"/>
-                        <ComboBoxItem Content="9.9.9.9"/>
+                        <ComboBoxItem Content="8.8.8.8 (Google)"/>
+                        <ComboBoxItem Content="1.1.1.1 (Cloudflare)"/>
+                        <ComboBoxItem Content="9.9.9.9 (Quad9)"/>
+                        <ComboBoxItem Content="208.67.222.222 (OpenDNS)"/>
 
                     </ComboBox>
 
@@ -137,14 +143,15 @@
                                Text="Record:"
                                FontWeight="Bold"
                                VerticalAlignment="Center"
-                               Margin="10,0,0,0"/>
+                               Margin="8,0,0,0"/>
 
                     <ComboBox x:Name="RecordTypeComboBox"
                               Grid.Row="0"
                               Grid.Column="5"
                               Height="32"
                               Margin="5"
-                              SelectedIndex="0">
+                              SelectedIndex="0"
+                              ToolTip="Loại bản ghi DNS cần truy vấn">
 
                         <ComboBoxItem Content="A"/>
                         <ComboBoxItem Content="AAAA"/>
@@ -167,14 +174,15 @@
                                Text="Port:"
                                FontWeight="Bold"
                                VerticalAlignment="Center"
-                               Margin="10,0,0,0"/>
+                               Margin="8,0,0,0"/>
 
                     <TextBox x:Name="PortTextBox"
                              Grid.Row="0"
                              Grid.Column="7"
                              Height="32"
                              Margin="5"
-                             Text="53"/>
+                             Text="53"
+                             ToolTip="Cổng dịch vụ DNS (chuẩn 53)"/>
 
 
                     <!-- TIMEOUT -->
@@ -190,58 +198,76 @@
                              Grid.Column="1"
                              Height="32"
                              Margin="5"
-                             Text="5000"/>
+                             Text="5000"
+                             ToolTip="Thời gian chờ tối đa (mili-giây)"/>
 
 
-                    <!-- QUERY -->
+                    <!-- PROTOCOL -->
 
-                    <Button x:Name="QueryButton"
-                            Grid.Row="1"
-                            Grid.Column="2"
-                            Content="QUERY"
-                            Height="32"
-                            Margin="5"
-                            FontWeight="Bold"
-                            Click="QueryButton_Click"/>
+                    <TextBlock Grid.Row="1"
+                               Grid.Column="2"
+                               Text="Protocol:"
+                               FontWeight="Bold"
+                               VerticalAlignment="Center"
+                               Margin="8,0,0,0"/>
 
+                    <ComboBox x:Name="ProtocolComboBox"
+                              Grid.Row="1"
+                              Grid.Column="3"
+                              Height="32"
+                              Margin="5"
+                              SelectedIndex="0"
+                              ToolTip="Toàn bộ truy vấn DNS sử dụng tầng lõi C++ NetworkCore.dll (Winsock 2 UDP/TCP Fallback RFC 7766)">
 
-                    <!-- STOP -->
+                        <ComboBoxItem Content="NetworkCore.dll (Auto UDP+TCP)"/>
+                        <ComboBoxItem Content="NetworkCore.dll (Force TCP)"/>
 
-                    <Button x:Name="StopButton"
-                            Grid.Row="1"
-                            Grid.Column="3"
-                            Content="STOP"
-                            Height="32"
-                            Margin="5"
-                            FontWeight="Bold"
-                            IsEnabled="False"
-                            Click="StopButton_Click"/>
+                    </ComboBox>
 
 
-                    <!-- CLEAR -->
+                    <!-- BUTTONS -->
 
-                    <Button x:Name="ClearButton"
-                            Grid.Row="1"
-                            Grid.Column="4"
-                            Grid.ColumnSpan="2"
-                            Content="CLEAR"
-                            Height="32"
-                            Margin="5"
-                            FontWeight="Bold"
-                            Click="ClearButton_Click"/>
+                    <StackPanel Grid.Row="1"
+                                Grid.Column="4"
+                                Grid.ColumnSpan="5"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Right"
+                                Margin="5,0,0,0">
 
+                        <Button x:Name="QueryButton"
+                                Content="QUERY"
+                                Width="85"
+                                Height="32"
+                                Margin="4,0"
+                                FontWeight="Bold"
+                                Click="QueryButton_Click"/>
 
-                    <!-- COPY -->
+                        <Button x:Name="StopButton"
+                                Content="STOP"
+                                Width="75"
+                                Height="32"
+                                Margin="4,0"
+                                FontWeight="Bold"
+                                IsEnabled="False"
+                                Click="StopButton_Click"/>
 
-                    <Button x:Name="CopyButton"
-                            Grid.Row="1"
-                            Grid.Column="6"
-                            Grid.ColumnSpan="2"
-                            Content="COPY"
-                            Height="32"
-                            Margin="5"
-                            FontWeight="Bold"
-                            Click="CopyButton_Click"/>
+                        <Button x:Name="ClearButton"
+                                Content="CLEAR"
+                                Width="75"
+                                Height="32"
+                                Margin="4,0"
+                                FontWeight="Bold"
+                                Click="ClearButton_Click"/>
+
+                        <Button x:Name="CopyButton"
+                                Content="COPY"
+                                Width="75"
+                                Height="32"
+                                Margin="4,0"
+                                FontWeight="Bold"
+                                Click="CopyButton_Click"/>
+
+                    </StackPanel>
 
                 </Grid>
 
@@ -255,15 +281,15 @@
             <Border Grid.Row="1"
                     Background="White"
                     CornerRadius="8"
-                    Padding="15"
-                    Margin="0,0,0,12">
+                    Padding="15,8"
+                    Margin="0,0,0,8">
 
                 <Grid>
 
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="30"/>
-                        <RowDefinition Height="30"/>
-                        <RowDefinition Height="30"/>
+                        <RowDefinition Height="26"/>
+                        <RowDefinition Height="26"/>
+                        <RowDefinition Height="26"/>
                     </Grid.RowDefinitions>
 
 
@@ -381,49 +407,50 @@
 
                         <DataGridTextColumn Header="Type"
                                             Binding="{Binding RecordType}"
-                                            Width="80"/>
+                                            Width="65"/>
 
 
                         <!-- TYPE CODE -->
 
-                        <DataGridTextColumn Header="Type Code"
+                        <DataGridTextColumn Header="Code"
                                             Binding="{Binding RecordTypeCode}"
-                                            Width="90"/>
+                                            Width="55"/>
 
 
                         <!-- NAME -->
 
                         <DataGridTextColumn Header="Name"
                                             Binding="{Binding Name}"
-                                            Width="220"/>
+                                            Width="140"/>
 
 
-                        <!-- DATA -->
+                        <!-- DATA / VALUE — Cột quan trọng nhất: cho tự co giãn và MinWidth để không bị che -->
 
                         <DataGridTextColumn Header="Data / Value"
                                             Binding="{Binding Value}"
-                                            Width="*"/>
+                                            Width="*"
+                                            MinWidth="220"/>
 
 
                         <!-- TTL -->
 
                         <DataGridTextColumn Header="TTL"
                                             Binding="{Binding TTL}"
-                                            Width="90"/>
+                                            Width="70"/>
 
 
                         <!-- CLASS -->
 
                         <DataGridTextColumn Header="Class"
                                             Binding="{Binding Class}"
-                                            Width="80"/>
+                                            Width="60"/>
 
 
                         <!-- SECTION -->
 
                         <DataGridTextColumn Header="Section"
                                             Binding="{Binding Section}"
-                                            Width="120"/>
+                                            Width="90"/>
 
                     </DataGrid.Columns>
 
@@ -439,8 +466,8 @@
             <Border Grid.Row="3"
                     Background="White"
                     CornerRadius="8"
-                    Padding="12"
-                    Margin="0,12,0,12">
+                    Padding="12,6"
+                    Margin="0,8,0,8">
 
                 <WrapPanel>
 

@@ -13,12 +13,7 @@ namespace MyBasicNetworkTools.Services
 {
     public class TracerouteService
     {
-        private readonly IcmpHelper _icmpHelper;
-
-        public TracerouteService()
-        {
-            _icmpHelper = new IcmpHelper();
-        }
+        // Toàn bộ các hop đều được thăm dò qua tầng lõi NetworkCore.dll (Core_TraceHop)
 
         // =====================================================
         // TRACEROUTE
@@ -30,6 +25,7 @@ namespace MyBasicNetworkTools.Services
             int timeout,
             int probesPerHop,
             bool resolveHostnames,
+            string protocol = "ICMP Echo",
             IProgress<TracerouteResult>? progress = null,
             CancellationToken cancellationToken = default)
         {
@@ -82,7 +78,7 @@ namespace MyBasicNetworkTools.Services
 
             for (int ttl = 1; ttl <= maxHops; ttl++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();// Kiểm tra hủy trước khi gửi probe (stop)
 
 
                 // =================================================
@@ -119,7 +115,17 @@ namespace MyBasicNetworkTools.Services
 
                 bool hostUnreachable = false;
 
+                bool protocolUnreachable = false;
+
+                bool portUnreachable = false;
+
+                bool fragmentationNeeded = false;
+
+                bool otherUnreachable = false;
+
                 bool ttlExpired = false;
+
+                IcmpPingResult? lastIcmpReply = null;
 
 
                 // =================================================
@@ -138,16 +144,25 @@ namespace MyBasicNetworkTools.Services
 
                     try
                     {
-                        result =
-                            await Task.Run(
-                                () =>
-                                    _icmpHelper.Ping(
-                                        targetIp,
-                                        32,
-                                        timeout,
-                                        ttl,
-                                        false),
-                                cancellationToken);
+                        var coreRes = await NetworkCoreNative.TraceHopAsync(
+                            targetIp,
+                            ttl,
+                            timeout,
+                            (ushort)(ttl * 10 + probe),
+                            cancellationToken);
+
+                        if (coreRes.WsaError == 10013)
+                        {
+                            throw new UnauthorizedAccessException(
+                                "NetworkCore.dll (Raw Socket) yêu cầu chạy ứng dụng với quyền Administrator (Run as Administrator).");
+                        }
+
+                        result = MapCoreHopResult(coreRes);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // Lỗi quyền Administrator đối với raw socket
+                        throw;
                     }
                     catch (OperationCanceledException)
                     {
@@ -164,7 +179,7 @@ namespace MyBasicNetworkTools.Services
 
 
                     // =================================================
-                    // 5. PHÂN TÍCH STATUS
+                    // 5. PHÂN TÍCH STATUS (PHÂN BIỆT CÁC CODE TYPE 3)
                     // =================================================
 
                     string status =
@@ -196,6 +211,35 @@ namespace MyBasicNetworkTools.Services
                             break;
 
 
+                        case "Protocol Unreachable":
+
+                            protocolUnreachable = true;
+
+                            break;
+
+
+                        case "Port Unreachable":
+
+                            portUnreachable = true;
+
+                            break;
+
+
+                        case "Fragmentation Needed":
+
+                            // Type 3 Code 4 là nghẽn MTU trên đường đi, không phải đích không tồn tại/bị chặn
+                            fragmentationNeeded = true;
+
+                            break;
+
+
+                        case "Destination Unreachable":
+
+                            otherUnreachable = true;
+
+                            break;
+
+
                         case "TTL Expired":
 
                             ttlExpired = true;
@@ -208,22 +252,25 @@ namespace MyBasicNetworkTools.Services
                     // 6. XÁC ĐỊNH RESPONSE HỢP LỆ
                     // =================================================
                     //
-                    // Success:
-                    //      Destination phản hồi
-                    //
-                    // 11013:
-                    //      TTL expired in transit
-                    //
-                    // 11014:
-                    //      TTL expired during reassembly
-                    //
-                    // Đây đều là response hợp lệ đối với traceroute.
+                    // Bao gồm Echo Reply (Type 0), Time Exceeded (Type 11),
+                    // và Destination Unreachable / Fragmentation Needed (Type 3)
+                    // để vẫn ghi nhận IP router/host phản hồi và RTT thực tế.
                     // =================================================
 
                     bool validResponse =
                         result.Success ||
                         result.IcmpStatus == 11013 ||
-                        result.IcmpStatus == 11014;
+                        result.IcmpStatus == 11014 ||
+                        result.IcmpStatus == 11002 ||
+                        result.IcmpStatus == 11003 ||
+                        result.IcmpStatus == 11004 ||
+                        result.IcmpStatus == 11005 ||
+                        result.IcmpStatus == 11009;
+
+                    if (validResponse)
+                    {
+                        lastIcmpReply = result;
+                    }
 
 
                     // =================================================
@@ -294,7 +341,7 @@ namespace MyBasicNetworkTools.Services
 
 
                 // =================================================
-                // 10. XÁC ĐỊNH STATUS CUỐI CÙNG
+                // 10. XÁC ĐỊNH STATUS CUỐI CÙNG & GHI RÕ TYPE/CODE
                 // =================================================
 
                 if (destinationReached)
@@ -312,6 +359,26 @@ namespace MyBasicNetworkTools.Services
                     hop.Status =
                         "Host Unreachable";
                 }
+                else if (protocolUnreachable)
+                {
+                    hop.Status =
+                        "Protocol Unreachable";
+                }
+                else if (portUnreachable)
+                {
+                    hop.Status =
+                        "Port Unreachable";
+                }
+                else if (fragmentationNeeded)
+                {
+                    hop.Status =
+                        "Fragmentation Needed";
+                }
+                else if (otherUnreachable)
+                {
+                    hop.Status =
+                        "Destination Unreachable";
+                }
                 else if (ttlExpired)
                 {
                     hop.Status =
@@ -326,6 +393,22 @@ namespace MyBasicNetworkTools.Services
                 {
                     hop.Status =
                         "Timed Out";
+                }
+
+                if (lastIcmpReply != null)
+                {
+                    hop.IcmpType = lastIcmpReply.IcmpType;
+                    hop.IcmpCode = lastIcmpReply.IcmpCode;
+                    hop.NextHopMtu = lastIcmpReply.NextHopMtu;
+                    hop.IcmpTypeCode = PingService.FormatIcmpTypeCode(
+                        lastIcmpReply.IcmpType,
+                        lastIcmpReply.IcmpCode,
+                        lastIcmpReply.NextHopMtu,
+                        lastIcmpReply.IcmpStatus);
+                }
+                else
+                {
+                    hop.IcmpTypeCode = "-";
                 }
 
 
@@ -353,25 +436,95 @@ namespace MyBasicNetworkTools.Services
 
 
                 // =================================================
-                // 13. ĐÃ TỚI DESTINATION
+                // 13. KIỂM TRA ĐIỀU KIỆN DỪNG PHÙ HỢP
                 // =================================================
 
-                if (destinationReached)
-                {
-                    break;
-                }
-
-
-                // =================================================
-                // 14. DESTINATION UNREACHABLE
-                // =================================================
-
-                if (networkUnreachable ||
-                    hostUnreachable)
+                if (ShouldStopAfterHop(
+                    destinationReached,
+                    networkUnreachable,
+                    hostUnreachable,
+                    protocolUnreachable,
+                    portUnreachable,
+                    fragmentationNeeded,
+                    otherUnreachable))
                 {
                     break;
                 }
             }
+        }
+
+        /// <summary>
+        /// Ánh xạ CorePingResult sang IcmpPingResult cho Traceroute, phân biệt đủ Type 3 Code 0..4 và Type 11.
+        /// </summary>
+        internal static IcmpPingResult MapCoreHopResult(NetworkCoreNative.CorePingResult coreRes)
+        {
+            uint icmpStatus;
+            if (coreRes.IcmpType == 0 && coreRes.Success == 1)
+            {
+                icmpStatus = 0u;
+            }
+            else if (coreRes.IcmpType == 11)
+            {
+                icmpStatus = coreRes.IcmpCode == 1 ? 11014u : 11013u;
+            }
+            else if (coreRes.IcmpType == 3)
+            {
+                icmpStatus = coreRes.IcmpCode switch
+                {
+                    0 => 11002u, // Network Unreachable
+                    1 => 11003u, // Host Unreachable
+                    2 => 11004u, // Protocol Unreachable
+                    3 => 11005u, // Port Unreachable
+                    4 => 11009u, // Fragmentation Needed & DF Set (MTU bottleneck)
+                    _ => 11003u
+                };
+            }
+            else
+            {
+                icmpStatus = (uint)(coreRes.WsaError == 10060 ? 11010 : (coreRes.WsaError != 0 ? coreRes.WsaError : 11010));
+            }
+
+            bool hasIcmpReply =
+                coreRes.Success == 1 ||
+                coreRes.IcmpType == 11 ||
+                coreRes.IcmpType == 3;
+
+            return new IcmpPingResult
+            {
+                Success = coreRes.IcmpType == 0 && coreRes.Success == 1,
+                IPAddress = string.IsNullOrWhiteSpace(coreRes.ReplyIp) ? "*" : coreRes.ReplyIp,
+                RTT = hasIcmpReply ? (long)Math.Round(coreRes.RttMs) : -1,
+                TTL = coreRes.ReplyTtl,
+                IcmpStatus = icmpStatus,
+                IcmpType = coreRes.IcmpType,
+                IcmpCode = coreRes.IcmpCode,
+                NextHopMtu = coreRes.NextHopMtu,
+                Status = string.IsNullOrWhiteSpace(coreRes.StatusMessage) ? "Timed Out" : coreRes.StatusMessage
+            };
+        }
+
+        /// <summary>
+        /// Xác định điều kiện dừng Traceroute:
+        /// - Dừng khi tới đích (Type 0) hoặc đích/mạng/giao thức/cổng không thể truy cập (Type 3 Code 0, 1, 2, 3...).
+        /// - Dừng riêng khi gặp Type 3 Code 4 (Fragmentation Needed &amp; DF Set) do gói vượt MTU không thể qua chặng này
+        ///   (không đánh đồng với lỗi Unreachable).
+        /// </summary>
+        internal static bool ShouldStopAfterHop(
+            bool destinationReached,
+            bool networkUnreachable,
+            bool hostUnreachable,
+            bool protocolUnreachable,
+            bool portUnreachable,
+            bool fragmentationNeeded,
+            bool otherUnreachable)
+        {
+            return destinationReached ||
+                   networkUnreachable ||
+                   hostUnreachable ||
+                   protocolUnreachable ||
+                   portUnreachable ||
+                   fragmentationNeeded ||
+                   otherUnreachable;
         }
 
 
@@ -457,12 +610,11 @@ namespace MyBasicNetworkTools.Services
 
 
                 // -------------------------------------------------
-                // Gửi Reverse DNS
+                // Gửi Reverse DNS qua NetworkCore.dll (Core_ReverseDns)
                 // -------------------------------------------------
 
-                Task<IPHostEntry> dnsTask =
-                    Dns.GetHostEntryAsync(ip);
-
+                Task<string> dnsTask =
+                    NetworkCoreNative.ReverseDnsAsync(ip, cancellationToken);
 
                 // -------------------------------------------------
                 // Timeout 1.5 giây
@@ -473,35 +625,20 @@ namespace MyBasicNetworkTools.Services
                         1500,
                         cancellationToken);
 
-
                 Task completedTask =
                     await Task.WhenAny(
                         dnsTask,
                         timeoutTask);
 
-
                 cancellationToken.ThrowIfCancellationRequested();
-
-
-                // -------------------------------------------------
-                // DNS quá lâu
-                // -------------------------------------------------
 
                 if (completedTask != dnsTask)
                 {
                     return "*";
                 }
 
-
-                IPHostEntry entry =
-                    await dnsTask;
-
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-
                 string hostname =
-                    entry.HostName?.Trim() ?? "";
+                    (await dnsTask)?.Trim() ?? "";
 
 
                 // -------------------------------------------------
@@ -586,7 +723,7 @@ namespace MyBasicNetworkTools.Services
 
 
                 // ---------------------------------------------
-                // NETWORK UNREACHABLE
+                // NETWORK UNREACHABLE (Type 3, Code 0)
                 // ---------------------------------------------
 
                 case 11002:
@@ -595,12 +732,41 @@ namespace MyBasicNetworkTools.Services
 
 
                 // ---------------------------------------------
-                // HOST UNREACHABLE
+                // HOST UNREACHABLE (Type 3, Code 1 hoặc các Code khác)
                 // ---------------------------------------------
 
                 case 11003:
 
-                    return "Host Unreachable";
+                    return (result.IcmpType == 3 && result.IcmpCode > 4)
+                        ? "Destination Unreachable"
+                        : "Host Unreachable";
+
+
+                // ---------------------------------------------
+                // PROTOCOL UNREACHABLE (Type 3, Code 2)
+                // ---------------------------------------------
+
+                case 11004:
+
+                    return "Protocol Unreachable";
+
+
+                // ---------------------------------------------
+                // PORT UNREACHABLE (Type 3, Code 3)
+                // ---------------------------------------------
+
+                case 11005:
+
+                    return "Port Unreachable";
+
+
+                // ---------------------------------------------
+                // FRAGMENTATION NEEDED & DF SET (Type 3, Code 4)
+                // ---------------------------------------------
+
+                case 11009:
+
+                    return "Fragmentation Needed";
 
 
                 // ---------------------------------------------

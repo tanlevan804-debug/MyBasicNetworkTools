@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using Microsoft.Win32;
 using MyBasicNetworkTools.Models;
 using MyBasicNetworkTools.Services;
@@ -106,6 +107,9 @@ namespace MyBasicNetworkTools.Views
 
                 List<int> ports = ParsePorts(PortsTextBox.Text);
 
+                _results.Clear();
+                ResetStatistics();
+
                 _total = addresses.Count;
 
                 if (_total == 0)
@@ -145,15 +149,14 @@ namespace MyBasicNetworkTools.Views
                     return;
                 }
 
-                _results.Clear();
-                ResetStatistics();
-
                 ProgressBar.Minimum = 0;
                 ProgressBar.Maximum = _total;
                 ProgressBar.Value = 0;
 
                 ProgressText.Text = $"0 / {_total} (0%)";
                 StatusText.Text = "Scanning...";
+
+                ApplyFilter();
 
                 ScanButton.IsEnabled = false;
                 StopButton.IsEnabled = true;
@@ -178,8 +181,10 @@ namespace MyBasicNetworkTools.Views
 
                     _openPorts += result.OpenPortCount;
 
-                    ScannedText.Text = _completed.ToString();
-                    AliveText.Text = _alive.ToString();
+                    int scanned = _alive + _dead;
+                    ScannedText.Text = scanned.ToString();
+                    double alivePercent = scanned > 0 ? ((double)_alive / scanned * 100) : 0;
+                    AliveText.Text = $"{_alive} ({alivePercent:F1}%)";
                     DeadText.Text = _dead.ToString();
                     OpenPortsText.Text = _openPorts.ToString();
                 });
@@ -196,8 +201,6 @@ namespace MyBasicNetworkTools.Views
 
                     ProgressText.Text =
                         $"{_completed} / {_total} ({percent}%)";
-
-                    ScannedText.Text = _completed.ToString();
                 });
 
                 await _scanService.ScanAsync(
@@ -211,6 +214,16 @@ namespace MyBasicNetworkTools.Views
                     token);
 
                 token.ThrowIfCancellationRequested();
+
+                SortResults();
+
+                ProgressBar.Value = _total;
+                ProgressText.Text = $"{_total} / {_total} (100%)";
+                ScannedText.Text = _total.ToString();
+                double finalPercent = _total > 0 ? ((double)_alive / _total * 100) : 0;
+                AliveText.Text = $"{_alive} ({finalPercent:F1}%)";
+                DeadText.Text = _dead.ToString();
+                OpenPortsText.Text = _openPorts.ToString();
 
                 StatusText.Text = "Scan completed";
             }
@@ -258,6 +271,34 @@ namespace MyBasicNetworkTools.Views
 
             _cancellationTokenSource.Cancel();
             StatusText.Text = "Stopping...";
+        }
+
+        // =========================================================
+        // FILTER ALIVE ONLY
+        // =========================================================
+
+        private void ShowAliveOnlyCheckBox_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            ApplyFilter();
+        }
+
+        private void ApplyFilter()
+        {
+            var view = CollectionViewSource.GetDefaultView(_results);
+            if (view == null)
+                return;
+
+            bool aliveOnly = ShowAliveOnlyCheckBox.IsChecked == true;
+            if (aliveOnly)
+            {
+                view.Filter = item => item is ScanResult r && r.IsAlive;
+            }
+            else
+            {
+                view.Filter = null;
+            }
         }
 
         // =========================================================
@@ -692,6 +733,16 @@ namespace MyBasicNetworkTools.Views
         // =========================================================
         // HELPERS
         // =========================================================
+
+        private void InputTextBox_KeyDown(
+            object sender,
+            System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key == System.Windows.Input.Key.Enter && ScanButton.IsEnabled)
+            {
+                ScanButton_Click(sender, e);
+            }
+        }
 
         private static string CsvEscape(string? value)
         {

@@ -166,11 +166,26 @@ namespace MyBasicNetworkTools.Views
 
 
             // -----------------------------------------------------
-            // 6. GET DF
+            // 6. GET DF & INTERVAL
             // -----------------------------------------------------
 
             bool dontFragment =
                 DontFragmentCheckBox.IsChecked == true;
+
+            int interval = 1000;
+            if (int.TryParse(IntervalTextBox.Text.Trim(), out int parsedInterval) && parsedInterval >= 50)
+            {
+                interval = parsedInterval;
+            }
+            else
+            {
+                MessageBox.Show(
+                    "Interval phải là số nguyên từ 50 ms trở lên.",
+                    "My Ping",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
 
 
             // -----------------------------------------------------
@@ -237,6 +252,8 @@ namespace MyBasicNetworkTools.Views
 
             DontFragmentCheckBox.IsEnabled = false;
 
+            IntervalTextBox.IsEnabled = false;
+
 
             int sent = 0;
 
@@ -260,20 +277,11 @@ namespace MyBasicNetworkTools.Views
                     cancellationToken.ThrowIfCancellationRequested();
 
 
-                    sent++;
-
-
-                    // ---------------------------------------------
-                    // Update Sent
-                    // ---------------------------------------------
-
-                    SentText.Text =
-                        $"Sent: {sent}";
-
-
                     // ---------------------------------------------
                     // Send ICMP
                     // ---------------------------------------------
+
+                    bool recordRoute = RecordRouteCheckBox.IsChecked == true;
 
                     IcmpPingResult result =
                         await _pingService.PingAsync(
@@ -282,7 +290,9 @@ namespace MyBasicNetworkTools.Views
                             timeout,
                             ttl,
                             dontFragment,
-                            cancellationToken);
+                            cancellationToken,
+                            recordRoute,
+                            (ushort)sequence);
 
 
                     // ---------------------------------------------
@@ -290,6 +300,12 @@ namespace MyBasicNetworkTools.Views
                     // ---------------------------------------------
 
                     cancellationToken.ThrowIfCancellationRequested();
+
+                    // Chỉ tăng Sent khi gói ICMP thực sự đã được đẩy qua sendto()
+                    if (result.PacketSent)
+                    {
+                        sent++;
+                    }
 
 
                     // ---------------------------------------------
@@ -322,6 +338,27 @@ namespace MyBasicNetworkTools.Views
 
                             IcmpStatusCode =
                                 result.IcmpStatus,
+
+                            IcmpType =
+                                result.IcmpType,
+
+                            IcmpCode =
+                                result.IcmpCode,
+
+                            NextHopMtu =
+                                result.NextHopMtu,
+
+                            IcmpTypeCode =
+                                PingService.FormatIcmpTypeCode(
+                                    result.IcmpType,
+                                    result.IcmpCode,
+                                    result.NextHopMtu,
+                                    result.IcmpStatus),
+
+                            RecordRoute =
+                                recordRoute
+                                    ? result.RecordRoute
+                                    : "",
 
                             RawHex =
                                 (ShowRawHexCheckBox.IsChecked == true)
@@ -373,7 +410,7 @@ namespace MyBasicNetworkTools.Views
                     if (sequence < count)
                     {
                         await Task.Delay(
-                            500,
+                            interval,
                             cancellationToken);
                     }
                 }
@@ -383,8 +420,9 @@ namespace MyBasicNetworkTools.Views
                 // COMPLETED
                 // =================================================
 
-                StatusText.Text =
-                    $"Ping completed: {host}";
+                StatusText.Text = (sent == 0 && _results.Count > 0)
+                    ? $"Send failed: {host}"
+                    : $"Ping completed: {host}";
             }
             catch (OperationCanceledException)
             {
@@ -432,6 +470,8 @@ namespace MyBasicNetworkTools.Views
                 TtlTextBox.IsEnabled = true;
 
                 DontFragmentCheckBox.IsEnabled = true;
+
+                IntervalTextBox.IsEnabled = true;
 
 
                 _cancellationTokenSource?.Dispose();
@@ -559,10 +599,11 @@ namespace MyBasicNetworkTools.Views
                     $"{"RTT (ms)",-10}  " +
                     $"{"TTL",-5}  " +
                     $"{"ICMP Code",-12}  " +
+                    $"{"Type/Code",-22}  " +
                     $"Status");
 
                 sb.AppendLine(
-                    new string('-', 80));
+                    new string('-', 105));
 
                 // -----------------------------------------------
                 // Rows
@@ -581,7 +622,14 @@ namespace MyBasicNetworkTools.Views
                         $"{rttStr,-10}  " +
                         $"{r.TTL,-5}  " +
                         $"{r.IcmpStatusCode,-12}  " +
+                        $"{r.IcmpTypeCode,-22}  " +
                         $"{r.Status}");
+
+                    if (!string.IsNullOrWhiteSpace(r.RecordRoute))
+                    {
+                        sb.AppendLine(
+                            $"       Record Route: {r.RecordRoute}");
+                    }
 
                     if (!string.IsNullOrWhiteSpace(r.RawHex))
                     {
@@ -682,7 +730,7 @@ namespace MyBasicNetworkTools.Views
                 StringBuilder csv = new();
 
                 csv.AppendLine(
-                    "Sequence,IP Address,Bytes,RTT (ms),TTL,ICMP Code,Status,Raw Hex");
+                    "Sequence,IP Address,Bytes,RTT (ms),TTL,ICMP Code,ICMP Type/Code,Status,Record Route,Raw Hex");
 
                 foreach (PingResult r in _results)
                 {
@@ -693,7 +741,9 @@ namespace MyBasicNetworkTools.Views
                         $"{(r.RTT >= 0 ? r.RTT.ToString() : "-")}," +
                         $"{r.TTL}," +
                         $"{r.IcmpStatusCode}," +
+                        $"{CsvEscape(r.IcmpTypeCode)}," +
                         $"{CsvEscape(r.Status)}," +
+                        $"{CsvEscape(r.RecordRoute)}," +
                         $"{CsvEscape(r.RawHex)}");
                 }
 
@@ -823,6 +873,16 @@ namespace MyBasicNetworkTools.Views
                 $"Average: {average:F1} ms";
         }
 
+
+        private void TargetTextBox_KeyDown(
+            object sender,
+            System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key == System.Windows.Input.Key.Enter && PingButton.IsEnabled)
+            {
+                PingButton_Click(sender, e);
+            }
+        }
 
         // =========================================================
         // WINDOW CLOSED

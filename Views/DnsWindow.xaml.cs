@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -37,6 +37,8 @@ namespace MyBasicNetworkTools.Views
             StatusText.Text = "Ready";
 
             ClearResultInformation();
+
+            LoadSystemDnsServers();
         }
 
 
@@ -56,6 +58,9 @@ namespace MyBasicNetworkTools.Views
 
             string recordType =
                 GetSelectedRecordType();
+
+            string protocol =
+                GetSelectedProtocol();
 
 
             // -----------------------------------------------------
@@ -176,6 +181,7 @@ namespace MyBasicNetworkTools.Views
                         recordType,
                         timeout,
                         port,
+                        protocol,
                         _cancellationTokenSource.Token);
 
 
@@ -321,8 +327,18 @@ namespace MyBasicNetworkTools.Views
                 // RAW DNS
                 // =================================================
 
+                StringBuilder rawSb = new();
+                if (!string.IsNullOrWhiteSpace(result.RawQueryHex))
+                {
+                    rawSb.AppendLine("=== RAW DNS QUERY PACKET (HEX) ===");
+                    rawSb.AppendLine(result.RawQueryHex);
+                    rawSb.AppendLine();
+                }
+                rawSb.AppendLine("=== RAW DNS RESPONSE PACKET (HEX) ===");
+                rawSb.AppendLine(result.RawPacketHex);
+
                 RawPacketTextBox.Text =
-                    result.RawPacketHex;
+                    rawSb.ToString();
             }
             catch (TimeoutException ex)
             {
@@ -571,6 +587,8 @@ namespace MyBasicNetworkTools.Views
                 }
             }
 
+            result.RawQueryHex = source.RawQueryHex ?? "";
+            result.RawPacketHex = source.RawPacketHex ?? "";
 
             return result;
         }
@@ -827,17 +845,105 @@ namespace MyBasicNetworkTools.Views
 
 
         // =========================================================
+        // LOAD SYSTEM DNS SERVERS
+        // =========================================================
+
+        private void LoadSystemDnsServers()
+        {
+            try
+            {
+                List<string> detected = new();
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up &&
+                        ni.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                    {
+                        var ipProps = ni.GetIPProperties();
+                        foreach (var dns in ipProps.DnsAddresses)
+                        {
+                            if (dns.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                            {
+                                string ipStr = dns.ToString();
+                                if (!detected.Contains(ipStr))
+                                {
+                                    detected.Add(ipStr);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (detected.Count > 0)
+                {
+                    for (int i = detected.Count - 1; i >= 0; i--)
+                    {
+                        ComboBoxItem item = new ComboBoxItem { Content = $"System Default ({detected[i]})" };
+                        DnsServerComboBox.Items.Insert(0, item);
+                    }
+                    DnsServerComboBox.SelectedIndex = 0;
+                }
+            }
+            catch
+            {
+                // Sử dụng danh sách DNS server mặc định có sẵn trong XAML
+            }
+        }
+
+
+        // =========================================================
         // GET DNS SERVER
         // =========================================================
 
         private string GetSelectedDnsServer()
         {
-            return
-                (DnsServerComboBox.SelectedItem
-                    as ComboBoxItem)
-                    ?.Content
-                    ?.ToString()
-                ?? "8.8.8.8";
+            string text = DnsServerComboBox.Text?.Trim() ?? "";
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                text =
+                    (DnsServerComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "8.8.8.8";
+            }
+
+            if (text.Contains('(') && text.Contains(')'))
+            {
+                int start = text.IndexOf('(');
+                int end = text.IndexOf(')');
+                string inside = text.Substring(start + 1, end - start - 1).Trim();
+                string before = text.Substring(0, start).Trim();
+
+                if (System.Net.IPAddress.TryParse(before, out _))
+                    return before;
+
+                if (System.Net.IPAddress.TryParse(inside, out _))
+                    return inside;
+            }
+
+            return text.Split(' ')[0];
+        }
+
+
+        // =========================================================
+        // GET PROTOCOL
+        // =========================================================
+
+        private string GetSelectedProtocol()
+        {
+            string content =
+                (ProtocolComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Auto (UDP + TCP)";
+
+            if (content.Contains("TCP", StringComparison.OrdinalIgnoreCase) &&
+                content.StartsWith("Force", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Force TCP";
+            }
+
+            if (content.Contains("UDP", StringComparison.OrdinalIgnoreCase) &&
+                content.StartsWith("Force", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Force UDP";
+            }
+
+            return "Auto";
         }
 
 

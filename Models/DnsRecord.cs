@@ -1,4 +1,4 @@
-﻿namespace MyBasicNetworkTools.Models
+namespace MyBasicNetworkTools.Models
 {
     public class DnsRecord
     {

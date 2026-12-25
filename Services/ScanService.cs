@@ -1,9 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,12 +12,7 @@ namespace MyBasicNetworkTools.Services
 {
     public class ScanService
     {
-        private readonly IcmpHelper _icmpHelper;
-
-        public ScanService()
-        {
-            _icmpHelper = new IcmpHelper();
-        }
+        // Toàn bộ ICMP Ping, ARP, Reverse DNS và TCP Port Scan sử dụng tầng lõi NetworkCore.dll
 
         // ============================================================
         // GENERATE IP LIST FROM CIDR
@@ -257,65 +250,38 @@ namespace MyBasicNetworkTools.Services
             using SemaphoreSlim semaphore =
                 new(concurrency);
 
-            List<Task> tasks =
-                new();
-
             int completed = 0;
 
             object lockObject =
                 new();
 
-            foreach (IPAddress address in ipList)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
+            await RunThrottledAsync(
+                ipList,
+                semaphore,
+                async (currentIp) =>
+                {
+                    ScanResult result =
+                        await ScanHostAsync(
+                            currentIp,
+                            timeout,
+                            fullScan,
+                            portList,
+                            cancellationToken);
 
-                await semaphore.WaitAsync(
-                    cancellationToken);
+                    lock (lockObject)
+                    {
+                        results.Add(result);
+                    }
 
-                IPAddress currentIp =
-                    address;
+                    progress?.Report(result);
 
-                Task task =
-                    Task.Run(
-                        async () =>
-                        {
-                            try
-                            {
-                                cancellationToken
-                                    .ThrowIfCancellationRequested();
+                    int value =
+                        Interlocked.Increment(
+                            ref completed);
 
-                                ScanResult result =
-                                    await ScanHostAsync(
-                                        currentIp,
-                                        timeout,
-                                        fullScan,
-                                        portList,
-                                        cancellationToken);
-
-                                lock (lockObject)
-                                {
-                                    results.Add(result);
-                                }
-
-                                progress?.Report(result);
-
-                                int value =
-                                    Interlocked.Increment(
-                                        ref completed);
-
-                                progressCount?.Report(value);
-                            }
-                            finally
-                            {
-                                semaphore.Release();
-                            }
-                        },
-                        cancellationToken);
-
-                tasks.Add(task);
-            }
-
-            await Task.WhenAll(tasks);
+                    progressCount?.Report(value);
+                },
+                cancellationToken);
 
             return results
                 .OrderBy(
@@ -351,25 +317,31 @@ namespace MyBasicNetworkTools.Services
             cancellationToken.ThrowIfCancellationRequested();
 
             // ========================================================
-            // ICMP
+            // ICMP (NetworkCore.dll Raw Socket)
             // ========================================================
 
             IcmpPingResult pingResult;
 
             try
             {
-                pingResult =
-                    await Task.Run(
-                        () =>
-                            _icmpHelper.Ping(
-                                ip.ToString(),
-                                32,
-                                timeout,
-                                128,
-                                false),
-                        cancellationToken);
+                var corePing = await NetworkCoreNative.PingAsync(
+                    ip.ToString(),
+                    32,
+                    128,
+                    false,
+                    timeout,
+                    1,
+                    cancellationToken);
+
+                pingResult = new IcmpPingResult
+                {
+                    Success = corePing.Success == 1,
+                    IPAddress = string.IsNullOrWhiteSpace(corePing.ReplyIp) ? ip.ToString() : corePing.ReplyIp,
+                    RTT = corePing.Success == 1 ? (long)Math.Round(corePing.RttMs) : -1,
+                    IcmpStatus = corePing.Success == 1 ? 0u : (uint)(corePing.WsaError == 10060 ? 11010 : corePing.WsaError)
+                };
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 pingResult =
                     new IcmpPingResult
@@ -407,7 +379,7 @@ namespace MyBasicNetworkTools.Services
             // ARP
             // ========================================================
 
-            string mac =
+            string? mac =
                 TryGetMacAddress(ip);
 
             if (!string.IsNullOrWhiteSpace(mac))
@@ -415,8 +387,8 @@ namespace MyBasicNetworkTools.Services
                 result.MACAddress =
                     mac;
 
-                // ARP có thể phát hiện host
-                // dù ICMP bị firewall chặn.
+                // ARP có thể phát hiện host nội bộ
+                // dù ICMP bị Windows Firewall chặn.
                 result.IsAlive = true;
 
                 result.Status = "Alive";
@@ -425,6 +397,10 @@ namespace MyBasicNetworkTools.Services
                 {
                     result.RTT = 0;
                 }
+            }
+            else
+            {
+                result.MACAddress = "-";
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -474,43 +450,15 @@ namespace MyBasicNetworkTools.Services
         // ARP / MAC
         // ============================================================
 
-        private static string TryGetMacAddress(
-            IPAddress ip)
+        private static string? TryGetMacAddress(IPAddress ip)
         {
             try
             {
-                byte[] mac =
-                    new byte[6];
-
-                uint macLength =
-                    (uint)mac.Length;
-
-                uint address =
-                    IpToUInt32(ip);
-
-                int result =
-                    NativeMethods.SendARP(
-                        address,
-                        0,
-                        mac,
-                        ref macLength);
-
-                if (result != 0 ||
-                    macLength < 6)
-                {
-                    return "-";
-                }
-
-                return string.Join(
-                    "-",
-                    mac
-                        .Take(6)
-                        .Select(
-                            b => b.ToString("X2")));
+                return NetworkCoreNative.SendArp(ip.ToString());
             }
-            catch
+            catch (Exception)
             {
-                return "-";
+                return null;
             }
         }
 
@@ -518,37 +466,18 @@ namespace MyBasicNetworkTools.Services
         // REVERSE DNS
         // ============================================================
 
-        private static async Task<string>
-            ResolveHostnameAsync(
-                IPAddress ip,
-                CancellationToken cancellationToken)
+        private static async Task<string> ResolveHostnameAsync(
+            IPAddress ip,
+            CancellationToken cancellationToken)
         {
             try
             {
-                using CancellationTokenSource timeoutCts =
-                    CancellationTokenSource
-                        .CreateLinkedTokenSource(
-                            cancellationToken);
-
-                timeoutCts.CancelAfter(1200);
-
-                IPHostEntry entry =
-                    await Dns.GetHostEntryAsync(
-                        ip.ToString(),
-                        timeoutCts.Token);
-
-                if (!string.IsNullOrWhiteSpace(
-                        entry.HostName))
-                {
-                    return entry.HostName;
-                }
+                return await NetworkCoreNative.ReverseDnsAsync(ip.ToString(), cancellationToken);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Không có reverse DNS
+                return "*";
             }
-
-            return "*";
         }
 
         // ============================================================
@@ -569,94 +498,97 @@ namespace MyBasicNetworkTools.Services
             using SemaphoreSlim semaphore =
                 new(20);
 
-            List<Task> tasks =
-                new();
-
             object lockObject =
                 new();
 
-            foreach (int port in ports)
-            {
-                cancellationToken
-                    .ThrowIfCancellationRequested();
+            await RunThrottledAsync(
+                ports,
+                semaphore,
+                async (currentPort) =>
+                {
+                    bool open =
+                        await IsTcpPortOpenAsync(
+                            ip,
+                            currentPort,
+                            timeout,
+                            cancellationToken);
 
-                int currentPort =
-                    port;
-
-                await semaphore.WaitAsync(
-                    cancellationToken);
-
-                Task task =
-                    Task.Run(
-                        async () =>
+                    if (open)
+                    {
+                        lock (lockObject)
                         {
-                            try
-                            {
-                                bool open =
-                                    await IsTcpPortOpenAsync(
-                                        ip,
-                                        currentPort,
-                                        timeout,
-                                        cancellationToken);
-
-                                if (open)
-                                {
-                                    lock (lockObject)
-                                    {
-                                        openPorts.Add(
-                                            currentPort);
-                                    }
-                                }
-                            }
-                            finally
-                            {
-                                semaphore.Release();
-                            }
-                        },
-                        cancellationToken);
-
-                tasks.Add(task);
-            }
-
-            await Task.WhenAll(tasks);
+                            openPorts.Add(
+                                currentPort);
+                        }
+                    }
+                },
+                cancellationToken);
 
             openPorts.Sort();
 
             return openPorts;
         }
 
+        private static async Task RunThrottledAsync<TItem>(
+            IEnumerable<TItem> items,
+            SemaphoreSlim semaphore,
+            Func<TItem, Task> worker,
+            CancellationToken cancellationToken)
+        {
+            List<Task> tasks = new();
+            try
+            {
+                foreach (TItem item in items)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await semaphore.WaitAsync(cancellationToken);
+
+                    TItem current = item;
+                    Task t = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            await worker(current);
+                        }
+                        finally
+                        {
+                            semaphore.Release();
+                        }
+                    }, cancellationToken);
+
+                    tasks.Add(t);
+                }
+
+                await Task.WhenAll(tasks);
+            }
+            catch (OperationCanceledException) when (tasks.Count > 0)
+            {
+                // Chờ toàn bộ tác vụ con đang chạy dở đóng socket & thoát sạch trước khi trả về UI
+                try { await Task.WhenAll(tasks); } catch { }
+                throw;
+            }
+        }
+
         // ============================================================
         // TCP CONNECT
         // ============================================================
 
-        private static async Task<bool>
-            IsTcpPortOpenAsync(
-                IPAddress ip,
-                int port,
-                int timeout,
-                CancellationToken cancellationToken)
+        private static async Task<bool> IsTcpPortOpenAsync(
+            IPAddress ip,
+            int port,
+            int timeout,
+            CancellationToken cancellationToken)
         {
-            using TcpClient client =
-                new();
-
-            using CancellationTokenSource timeoutCts =
-                CancellationTokenSource
-                    .CreateLinkedTokenSource(
-                        cancellationToken);
-
-            timeoutCts.CancelAfter(
-                timeout);
-
             try
             {
-                await client.ConnectAsync(
-                    ip,
+                return await NetworkCoreNative.CheckTcpPortAsync(
+                    ip.ToString(),
                     port,
-                    timeoutCts.Token);
-
-                return client.Connected;
+                    timeout,
+                    cancellationToken);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 return false;
             }

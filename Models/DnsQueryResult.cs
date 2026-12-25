@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 
 namespace MyBasicNetworkTools.Models
 {
@@ -93,6 +93,8 @@ namespace MyBasicNetworkTools.Models
         // ============================================================
         // RAW DNS PACKET
         // ============================================================
+
+        public string RawQueryHex { get; set; } = "";
 
         public string RawPacketHex { get; set; } = "";
     }

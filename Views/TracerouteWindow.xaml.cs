@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
@@ -135,11 +135,14 @@ namespace MyBasicNetworkTools.Views
 
 
             // -------------------------------------------------
-            // REVERSE DNS
+            // REVERSE DNS & PROTOCOL
             // -------------------------------------------------
 
             bool resolveHostnames =
                 ResolveHostnamesCheckBox.IsChecked == true;
+
+            string protocol =
+                (ProtocolComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "ICMP Echo";
 
 
             // -------------------------------------------------
@@ -208,6 +211,7 @@ namespace MyBasicNetworkTools.Views
                     timeout,
                     probesPerHop,
                     resolveHostnames,
+                    protocol,
                     progress,
                     token);
 
@@ -216,8 +220,7 @@ namespace MyBasicNetworkTools.Views
                 // COMPLETE
                 // =============================================
 
-                StatusText.Text =
-                    $"Trace completed: {host}";
+                StatusText.Text = FormatCompletionStatus(_results, host, maxHops);
             }
             catch (OperationCanceledException)
             {
@@ -248,6 +251,49 @@ namespace MyBasicNetworkTools.Views
             }
         }
 
+        /// <summary>
+        /// Phân biệt rõ 5 trạng thái kết thúc của Traceroute:
+        /// 1. Đã đến đích (Destination Reached)
+        /// 2. Dừng do ICMP Type 3 Code 4 (Fragmentation Needed &amp; DF Set)
+        /// 3. Dừng do ICMP Type 3 Unreachable (Network/Host/Protocol/Port/Destination Unreachable)
+        /// 4. Không xác định được đường đi (toàn bộ hop đều Timed Out hoặc không có dữ liệu)
+        /// 5. Chưa đến đích (có phản hồi hop trung gian nhưng chạm Max Hops)
+        /// </summary>
+        internal static string FormatCompletionStatus(
+            System.Collections.Generic.IReadOnlyCollection<TracerouteResult> results,
+            string host,
+            int maxHops)
+        {
+            if (results == null || results.Count == 0 || results.All(h => h.Status == "Timed Out"))
+            {
+                return $"Trace finished (No route determined - all hops timed out): {host}";
+            }
+
+            var lastHop = results.Last();
+
+            if (lastHop.Status == "Destination Reached")
+            {
+                return $"Destination reached at Hop {lastHop.Hop}: {host}";
+            }
+
+            if (lastHop.Status == "Fragmentation Needed")
+            {
+                return $"Trace stopped at Hop {lastHop.Hop}: Fragmentation Needed ({lastHop.IcmpTypeCode})";
+            }
+
+            if (lastHop.Status is
+                "Network Unreachable" or
+                "Host Unreachable" or
+                "Protocol Unreachable" or
+                "Port Unreachable" or
+                "Destination Unreachable")
+            {
+                return $"Trace stopped at Hop {lastHop.Hop}: {lastHop.Status} ({lastHop.IcmpTypeCode})";
+            }
+
+            return $"Trace finished (Destination not reached within {maxHops} hops): {host}";
+        }
+
 
         // =====================================================
         // ENABLE / DISABLE INPUT
@@ -262,6 +308,8 @@ namespace MyBasicNetworkTools.Views
             TimeoutTextBox.IsEnabled = enabled;
 
             ProbesComboBox.IsEnabled = enabled;
+
+            ProtocolComboBox.IsEnabled = enabled;
 
             ResolveHostnamesCheckBox.IsEnabled = enabled;
 
@@ -479,7 +527,7 @@ namespace MyBasicNetworkTools.Views
 
                 csv.AppendLine(
                     "Hop,RTT 1 (ms),RTT 2 (ms),RTT 3 (ms)," +
-                    "Average RTT (ms),IP Address,Hostname,Status");
+                    "Average RTT (ms),IP Address,Hostname,Status,ICMP Type/Code");
 
 
                 // =========================================
@@ -504,7 +552,9 @@ namespace MyBasicNetworkTools.Views
 
                             CsvValue(result.Hostname),
 
-                            CsvValue(result.Status)
+                            CsvValue(result.Status),
+
+                            CsvValue(result.IcmpTypeCode)
                         ));
                 }
 
@@ -580,10 +630,10 @@ namespace MyBasicNetworkTools.Views
             text.AppendLine();
 
             text.AppendLine(
-                "Hop\tRTT1\tRTT2\tRTT3\tAverage\tIP Address\tHostname\tStatus");
+                "Hop\tRTT1\tRTT2\tRTT3\tAverage\tIP Address\tHostname\tStatus\tICMP Type/Code");
 
             text.AppendLine(
-                "--------------------------------------------------------------------------------");
+                "-----------------------------------------------------------------------------------------------");
 
 
             foreach (TracerouteResult result in _results)
@@ -596,7 +646,8 @@ namespace MyBasicNetworkTools.Views
                     $"{FormatRtt(result.AverageRTT)}\t" +
                     $"{result.IPAddress}\t" +
                     $"{result.Hostname}\t" +
-                    $"{result.Status}");
+                    $"{result.Status}\t" +
+                    $"{result.IcmpTypeCode}");
             }
 
 
@@ -705,20 +756,30 @@ namespace MyBasicNetworkTools.Views
             if (value == null)
                 return "*";
 
-
-            if (!double.TryParse(
+            double rtt;
+            if (value is double d)
+            {
+                rtt = d;
+            }
+            else if (value is long l)
+            {
+                rtt = l;
+            }
+            else if (value is int i)
+            {
+                rtt = i;
+            }
+            else if (!double.TryParse(
                     value.ToString(),
                     NumberStyles.Any,
-                    CultureInfo.InvariantCulture,
-                    out double rtt))
+                    culture ?? CultureInfo.CurrentCulture,
+                    out rtt))
             {
                 return "*";
             }
 
-
             if (rtt < 0)
                 return "*";
-
 
             return $"{rtt:0.0} ms";
         }

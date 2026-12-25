@@ -86,7 +86,9 @@
                                  Height="38"
                                  FontSize="15"
                                  Padding="10,2"
-                                 VerticalContentAlignment="Center"/>
+                                 VerticalContentAlignment="Center"
+                                 KeyDown="TargetTextBox_KeyDown"
+                                 ToolTip="Địa chỉ IPv4 hoặc Tên miền cần kiểm tra kết nối (ví dụ: 8.8.8.8, google.com)"/>
 
                     </StackPanel>
 
@@ -106,7 +108,8 @@
                                  Height="38"
                                  FontSize="15"
                                  Padding="10,2"
-                                 VerticalContentAlignment="Center"/>
+                                 VerticalContentAlignment="Center"
+                                 ToolTip="Số lượng gói tin ICMP Echo Request cần gửi (1 - 1000 gói)"/>
 
                     </StackPanel>
 
@@ -126,7 +129,8 @@
                                  Height="38"
                                  FontSize="15"
                                  Padding="10,2"
-                                 VerticalContentAlignment="Center"/>
+                                 VerticalContentAlignment="Center"
+                                 ToolTip="Kích thước dữ liệu payload (bytes), Windows chuẩn là 32 bytes (tối đa 65000 bytes)"/>
 
                     </StackPanel>
 
@@ -146,7 +150,8 @@
                                  Height="38"
                                  FontSize="15"
                                  Padding="10,2"
-                                 VerticalContentAlignment="Center"/>
+                                 VerticalContentAlignment="Center"
+                                 ToolTip="Thời gian chờ tối đa cho mỗi phản hồi Echo Reply (mili-giây)"/>
 
                     </StackPanel>
 
@@ -165,7 +170,8 @@
                                  Height="38"
                                  FontSize="15"
                                  Padding="10,2"
-                                 VerticalContentAlignment="Center"/>
+                                 VerticalContentAlignment="Center"
+                                 ToolTip="Time-To-Live: Giới hạn số hop mạng tối đa gói tin có thể đi qua (1 - 255)"/>
 
                     </StackPanel>
 
@@ -178,7 +184,8 @@
                               Content="Don't Fragment (DF)"
                               FontWeight="Bold"
                               Margin="0,15,0,0"
-                              VerticalAlignment="Center"/>
+                              VerticalAlignment="Center"
+                              ToolTip="Đặt cờ DF (Don't Fragment) trong IP header; cấm router phân mảnh gói tin"/>
 
 
                     <!-- SHOW RAW HEX -->
@@ -188,9 +195,47 @@
                               Grid.Column="1"
                               Content="Show Raw Hex"
                               FontWeight="Bold"
-                              Margin="0,15,0,0"
+                              Margin="0,15,10,0"
                               VerticalAlignment="Center"
                               ToolTip="Hiển thị raw data của ICMP reply để học cấu trúc header"/>
+
+
+                    <!-- RECORD ROUTE (-r) -->
+
+                    <CheckBox x:Name="RecordRouteCheckBox"
+                              Grid.Row="1"
+                              Grid.Column="2"
+                              Content="Record Route (-r)"
+                              FontWeight="Bold"
+                              Foreground="#1D4ED8"
+                              Margin="0,15,10,0"
+                              VerticalAlignment="Center"
+                              ToolTip="Gắn IP_OPTIONS Record Route (-r) trong NetworkCore.dll để ghi lại IP các router đi qua (Yêu cầu quyền Administrator)"/>
+
+
+                    <!-- INTERVAL -->
+
+                    <StackPanel Grid.Row="1"
+                                Grid.Column="3"
+                                Grid.ColumnSpan="2"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="0,15,0,0">
+
+                        <TextBlock Text="Interval (ms):"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0"/>
+
+                        <TextBox x:Name="IntervalTextBox"
+                                 Text="1000"
+                                 Width="80"
+                                 Height="30"
+                                 Padding="6,2"
+                                 VerticalContentAlignment="Center"
+                                 ToolTip="Khoảng thời gian nghỉ giữa các gói tin Echo Request liên tiếp (mili-giây)"/>
+
+                    </StackPanel>
 
                 </Grid>
 
@@ -279,16 +324,17 @@
                               CanUserAddRows="False"
                               IsReadOnly="True"
                               HeadersVisibility="Column"
-                              GridLinesVisibility="Horizontal">
+                              GridLinesVisibility="Horizontal"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
 
                         <DataGrid.Columns>
 
                             <!-- SEQUENCE -->
 
                             <DataGridTextColumn
-                                Header="Sequence"
+                                Header="Seq"
                                 Binding="{Binding Sequence}"
-                                Width="90"/>
+                                Width="55"/>
 
 
                             <!-- IP -->
@@ -296,7 +342,7 @@
                             <DataGridTextColumn
                                 Header="IP Address"
                                 Binding="{Binding IPAddress}"
-                                Width="180"/>
+                                Width="135"/>
 
 
                             <!-- BYTES -->
@@ -304,7 +350,7 @@
                             <DataGridTextColumn
                                 Header="Bytes"
                                 Binding="{Binding Bytes}"
-                                Width="90"/>
+                                Width="60"/>
 
 
                             <!-- RTT -->
@@ -312,7 +358,7 @@
                             <DataGridTextColumn
                                 Header="RTT (ms)"
                                 Binding="{Binding RTT}"
-                                Width="100"/>
+                                Width="75"/>
 
 
                             <!-- TTL -->
@@ -320,7 +366,7 @@
                             <DataGridTextColumn
                                 Header="TTL"
                                 Binding="{Binding TTL}"
-                                Width="80"/>
+                                Width="55"/>
 
 
                             <!-- ICMP CODE -->
@@ -328,23 +374,82 @@
                             <DataGridTextColumn
                                 Header="ICMP Code"
                                 Binding="{Binding IcmpStatusCode}"
-                                Width="100"/>
+                                Width="85"/>
+
+
+                            <!-- ICMP TYPE / CODE -->
+
+                            <DataGridTextColumn
+                                Header="ICMP Type/Code"
+                                Binding="{Binding IcmpTypeCode}"
+                                Width="145"/>
 
 
                             <!-- STATUS -->
 
-                            <DataGridTextColumn
-                                Header="Status"
-                                Binding="{Binding Status}"
-                                Width="220"/>
+                            <DataGridTemplateColumn Header="Status" Width="150" MinWidth="125">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border x:Name="StatusBadge"
+                                                Background="#FEE2E2"
+                                                CornerRadius="4"
+                                                Padding="6,2"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                ToolTip="{Binding Status}">
+                                            <TextBlock x:Name="StatusText"
+                                                       Text="{Binding Status}"
+                                                       TextWrapping="Wrap"
+                                                       Foreground="#B91C1C"
+                                                       FontWeight="SemiBold"
+                                                       FontSize="11"/>
+                                        </Border>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Status}" Value="Success">
+                                                <Setter TargetName="StatusBadge" Property="Background" Value="#DCFCE7"/>
+                                                <Setter TargetName="StatusText" Property="Foreground" Value="#15803D"/>
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+
+                            <!-- RECORD ROUTE (-r) -->
+
+                            <DataGridTemplateColumn Header="Record Route (-r)"
+                                                    Width="210"
+                                                    MinWidth="140">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding RecordRoute}"
+                                                   TextWrapping="Wrap"
+                                                   MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=DataGridCell}}"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="#1D4ED8"
+                                                   Padding="6,3"
+                                                   ToolTip="{Binding RecordRoute}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
 
 
                             <!-- RAW HEX -->
 
-                            <DataGridTextColumn
-                                Header="Raw Hex (Payload)"
-                                Binding="{Binding RawHex}"
-                                Width="*"/>
+                            <DataGridTemplateColumn Header="Raw Hex (Payload)"
+                                                    Width="*"
+                                                    MinWidth="260">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding RawHex}"
+                                                   TextWrapping="Wrap"
+                                                   MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=DataGridCell}}"
+                                                   VerticalAlignment="Center"
+                                                   Padding="6,3"
+                                                   ToolTip="{Binding RawHex}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
 
                         </DataGrid.Columns>
 

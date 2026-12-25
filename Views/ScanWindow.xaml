@@ -123,7 +123,8 @@
                 <ComboBox x:Name="TargetComboBox"
                           Grid.Row="0"
                           Grid.Column="1"
-                          SelectedIndex="0">
+                          SelectedIndex="0"
+                          ToolTip="Chọn cách chỉ định mục tiêu quét: Khối mạng CIDR (192.168.1.0/24) hoặc dải IP từ Start IP đến End IP">
                     <ComboBoxItem Content="CIDR"/>
                     <ComboBoxItem Content="IP Range"/>
                 </ComboBox>
@@ -132,7 +133,8 @@
                         Grid.Column="4"
                         Content="MY IP / SUBNET"
                         Click="MySubnetButton_Click"
-                        MinWidth="125"/>
+                        MinWidth="125"
+                        ToolTip="Tự động phát hiện IP và dải mạng subnet hiện tại của máy tính"/>
 
                 <!-- Start IP -->
                 <TextBlock Grid.Row="1"
@@ -144,7 +146,9 @@
                 <TextBox x:Name="StartIpTextBox"
                          Grid.Row="1"
                          Grid.Column="1"
-                         Text="192.168.1.0/24"/>
+                         Text="192.168.1.0/24"
+                         KeyDown="InputTextBox_KeyDown"
+                         ToolTip="Địa chỉ IPv4 bắt đầu hoặc khối CIDR (ví dụ: 192.168.1.0/24)"/>
 
                 <TextBlock Grid.Row="1"
                            Grid.Column="2"
@@ -154,7 +158,9 @@
 
                 <TextBox x:Name="EndIpTextBox"
                          Grid.Row="1"
-                         Grid.Column="3"/>
+                         Grid.Column="3"
+                         KeyDown="InputTextBox_KeyDown"
+                         ToolTip="Địa chỉ IPv4 kết thúc khi chọn chế độ IP Range"/>
 
                 <!-- Scan mode -->
                 <TextBlock Grid.Row="2"
@@ -166,7 +172,8 @@
                 <ComboBox x:Name="ScanModeComboBox"
                           Grid.Row="2"
                           Grid.Column="1"
-                          SelectedIndex="0">
+                          SelectedIndex="0"
+                          ToolTip="Quick Ping: Kiểm tra host sống nhanh qua ICMP + ARP. Full Scan: Kiểm tra host sống và quét thêm danh sách cổng TCP mở.">
                     <ComboBoxItem Content="Quick Ping"/>
                     <ComboBoxItem Content="Full Scan (Ping + Ports)"/>
                 </ComboBox>
@@ -180,7 +187,8 @@
                 <TextBox x:Name="TimeoutTextBox"
                          Grid.Row="2"
                          Grid.Column="3"
-                         Text="1000"/>
+                         Text="1000"
+                         ToolTip="Thời gian chờ tối đa cho mỗi phản hồi (mili-giây)"/>
 
                 <!-- Concurrency -->
                 <TextBlock Grid.Row="3"
@@ -192,7 +200,8 @@
                 <TextBox x:Name="ConcurrencyTextBox"
                          Grid.Row="3"
                          Grid.Column="1"
-                         Text="50"/>
+                         Text="50"
+                         ToolTip="Số lượng tác vụ quét đồng thời tối đa (1 - 200), điều phối bởi SemaphoreSlim"/>
 
                 <TextBlock Grid.Row="3"
                            Grid.Column="2"
@@ -203,7 +212,8 @@
                 <TextBox x:Name="PortsTextBox"
                          Grid.Row="3"
                          Grid.Column="3"
-                         Text="21,22,23,25,53,80,135,139,443,445,3389"/>
+                         Text="21,22,23,25,53,80,135,139,443,445,3389"
+                         ToolTip="Danh sách các cổng TCP cần kiểm tra mở, cách nhau bởi dấu phẩy"/>
 
                 <!-- ETHICAL WARNING -->
                 <Border Grid.Row="4"
@@ -239,12 +249,13 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <!-- Progress -->
+                <!-- Progress and Filters -->
                 <Grid Grid.Row="0"
                       Margin="2,0,2,8">
 
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
@@ -263,6 +274,15 @@
                                FontWeight="SemiBold"
                                VerticalAlignment="Center"
                                Margin="12,0,4,0"/>
+
+                    <CheckBox x:Name="ShowAliveOnlyCheckBox"
+                              Grid.Column="2"
+                              Content="Chỉ hiện host Alive"
+                              IsChecked="False"
+                              VerticalAlignment="Center"
+                              Margin="16,0,4,0"
+                              Click="ShowAliveOnlyCheckBox_Click"
+                              ToolTip="Chỉ hiển thị các host đang hoạt động (Alive) trong bảng kết quả"/>
                 </Grid>
 
                 <!-- Result table -->
@@ -275,9 +295,31 @@
                                             Binding="{Binding IPAddress}"
                                             Width="140"/>
 
-                        <DataGridTextColumn Header="Status"
-                                            Binding="{Binding Status}"
-                                            Width="85"/>
+                        <DataGridTemplateColumn Header="Status" Width="90">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="StatusBadge"
+                                            Background="#F1F5F9"
+                                            CornerRadius="4"
+                                            Padding="6,2"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="StatusText"
+                                                   Text="{Binding Status}"
+                                                   Foreground="#64748B"
+                                                   FontWeight="SemiBold"
+                                                   FontSize="11"/>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding Status}" Value="Alive">
+                                            <Setter TargetName="StatusBadge" Property="Background" Value="#DCFCE7"/>
+                                            <Setter TargetName="StatusText" Property="Foreground" Value="#15803D"/>
+                                            <Setter TargetName="StatusText" Property="FontWeight" Value="Bold"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
 
                         <DataGridTextColumn Header="Hostname"
                                             Binding="{Binding Hostname}"

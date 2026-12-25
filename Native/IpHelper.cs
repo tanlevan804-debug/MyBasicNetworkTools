@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -21,6 +21,10 @@ namespace MyBasicNetworkTools.Native
         public List<string> DnsServers { get; set; } = new();
     }
 
+    /// <summary>
+    /// Lớp tương tác với Windows IP Helper API để truy xuất thông tin cấu hình card mạng cục bộ.
+    /// Sử dụng API GetAdaptersAddresses từ iphlpapi.dll.
+    /// </summary>
     public class IpHelper
     {
         private const uint AF_UNSPEC = 0;
@@ -31,6 +35,9 @@ namespace MyBasicNetworkTools.Native
 
         private const uint ERROR_SUCCESS = 0;
 
+        /// <summary>
+        /// Truy xuất danh sách địa chỉ và thông số cấu hình của các adapter mạng trên máy Windows.
+        /// </summary>
         [DllImport(
             "iphlpapi.dll",
             CharSet = CharSet.Unicode,
