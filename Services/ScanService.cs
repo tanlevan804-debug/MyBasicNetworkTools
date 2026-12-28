@@ -14,6 +14,15 @@ namespace MyBasicNetworkTools.Services
     {
         // Toàn bộ ICMP Ping, ARP, Reverse DNS và TCP Port Scan sử dụng tầng lõi NetworkCore.dll
 
+        // Bộ đếm Sequence nguyên tử dùng chung cho mọi luồng Scan IP (1..65535)
+        private static int _icmpSequenceCounter = 0;
+
+        internal static ushort NextIcmpSequence()
+        {
+            int next = Interlocked.Increment(ref _icmpSequenceCounter);
+            return (ushort)(((uint)(next - 1) % 65535u) + 1u);
+        }
+
         // ============================================================
         // GENERATE IP LIST FROM CIDR
         // ============================================================
@@ -324,21 +333,28 @@ namespace MyBasicNetworkTools.Services
 
             try
             {
+                string targetIp = ip.ToString();
+                ushort probeSeq = NextIcmpSequence();
                 var corePing = await NetworkCoreNative.PingAsync(
-                    ip.ToString(),
+                    targetIp,
                     32,
                     128,
                     false,
                     timeout,
-                    1,
+                    probeSeq,
                     cancellationToken);
+
+                // Bảo vệ lớp thứ hai ở C#: chỉ chấp nhận Echo Reply có ReplyIp khớp đúng targetIp
+                bool ipMatched =
+                    corePing.Success == 1 &&
+                    string.Equals(corePing.ReplyIp?.Trim(), targetIp, StringComparison.OrdinalIgnoreCase);
 
                 pingResult = new IcmpPingResult
                 {
-                    Success = corePing.Success == 1,
-                    IPAddress = string.IsNullOrWhiteSpace(corePing.ReplyIp) ? ip.ToString() : corePing.ReplyIp,
-                    RTT = corePing.Success == 1 ? (long)Math.Round(corePing.RttMs) : -1,
-                    IcmpStatus = corePing.Success == 1 ? 0u : (uint)(corePing.WsaError == 10060 ? 11010 : corePing.WsaError)
+                    Success = ipMatched,
+                    IPAddress = targetIp,
+                    RTT = ipMatched ? (long)Math.Round(corePing.RttMs) : -1,
+                    IcmpStatus = ipMatched ? 0u : (uint)(corePing.WsaError == 10060 ? 11010 : corePing.WsaError)
                 };
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -366,13 +382,6 @@ namespace MyBasicNetworkTools.Services
 
                 result.RTT =
                     pingResult.RTT;
-
-                if (!string.IsNullOrWhiteSpace(
-                        pingResult.IPAddress))
-                {
-                    result.IPAddress =
-                        pingResult.IPAddress;
-                }
             }
 
             // ========================================================

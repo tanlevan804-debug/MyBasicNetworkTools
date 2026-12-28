@@ -344,6 +344,55 @@ NETCORE_API int32_t NETCORE_CALL Core_DecodeIcmpReplyPacket(
     return 0;
 }
 
+static volatile LONG g_icmpIdCounter = 0;
+
+// Cap phat ICMP Identifier 16-bit rieng cho tung probe trong cung tien trinh,
+// tranh dung chung PID giua cac luong Scan IP / Ping / Tracert chay dong thoi.
+static uint16_t AllocateIcmpProbeId(void)
+{
+    uint32_t base = (GetCurrentProcessId() * 257u) & 0xFFFFu;
+    uint32_t step = (uint32_t)InterlockedIncrement(&g_icmpIdCounter);
+    return (uint16_t)((base + step) & 0xFFFFu);
+}
+
+// Kiem tra dia chi IP cua goi phan hoi ICMP co thuc su thuoc probe dang cho hay khong:
+// - Type 0 (Echo Reply): IP nguon (fromAddr va IPv4 header +12) phai trung IP dich destIp.
+// - Type 11 / Type 3 (Error tu router trung gian): IP dich trong header goc nhung o payload (+16) phai trung destIp.
+static int DoesIcmpReplyMatchTarget(
+    const uint8_t* recvBuf,
+    int32_t bytesRead,
+    uint32_t fromIpNetworkOrder,
+    uint32_t expectedDestIpNetworkOrder)
+{
+    if (!recvBuf || bytesRead < 28) return 0;
+
+    uint8_t ihl = (uint8_t)((recvBuf[0] & 0x0F) * 4);
+    if (ihl < 20 || bytesRead < ihl + 8) return 0;
+
+    uint8_t icmpType = recvBuf[ihl];
+    if (icmpType == 0) {
+        uint32_t hdrSrcIp = 0;
+        memcpy(&hdrSrcIp, recvBuf + 12, sizeof(uint32_t));
+        return (fromIpNetworkOrder == expectedDestIpNetworkOrder &&
+                hdrSrcIp == expectedDestIpNetworkOrder) ? 1 : 0;
+    }
+
+    if (icmpType == 11 || icmpType == 3) {
+        int icmpLen = bytesRead - ihl;
+        if (icmpLen < 8 + 20 + 8) return 0;
+        const uint8_t* origIp = recvBuf + ihl + 8;
+        uint8_t origIhl = (uint8_t)((origIp[0] & 0x0F) * 4);
+        if (origIhl < 20 || origIp[9] != IPPROTO_ICMP) return 0;
+        if (icmpLen < 8 + origIhl + 8) return 0;
+
+        uint32_t origDestIp = 0;
+        memcpy(&origDestIp, origIp + 16, sizeof(uint32_t));
+        return (origDestIp == expectedDestIpNetworkOrder) ? 1 : 0;
+    }
+
+    return 0;
+}
+
 static int IsRunningAsAdmin(void)
 {
     BOOL isAdmin = FALSE;
@@ -474,12 +523,13 @@ static int32_t SendRawIcmpProbe(
         return -1;
     }
     //Điền header ICMP Echo Request & tạo dữ liệu payload
-    uint16_t pid = (uint16_t)(GetCurrentProcessId() & 0xFFFF);//cắt lấy 16 bit thấp (& 0xFFFF) làm định danh gói tin
+    // Cap phat Identifier rieng cho tung probe (ket hop PID + bo dem nguyen tu InterlockedIncrement)
+    uint16_t probeId = AllocateIcmpProbeId();
     IcmpEchoHeader* hdr = (IcmpEchoHeader*)sendBuf;
     hdr->Type = 8; // Echo Request
     hdr->Code = 0;
     hdr->Checksum = 0;
-    hdr->Identifier = htons(pid);
+    hdr->Identifier = htons(probeId);
     hdr->Sequence = htons(sequence);
 
     for (int i = 0; i < payloadSize; i++) {
@@ -561,19 +611,35 @@ static int32_t SendRawIcmpProbe(
             break;
         }
 
-        if (Core_DecodeIcmpReplyPacket(
+        // Doi chieu dong thoi: (1) Identifier + Sequence, (2) IP nguon/dich cua phan hoi.
+        // Giai ma vao bien tam de goi bi loai khong ghi de vao outResult.
+        CorePingResult candidate;
+        memset(&candidate, 0, sizeof(candidate));
+        char candidateRoute[256];
+        candidateRoute[0] = '\0';
+
+        if (DoesIcmpReplyMatchTarget(
                 recvBuf,
                 bytesRead,
-                pid,
+                fromAddr.sin_addr.s_addr,
+                destAddr.sin_addr.s_addr) == 1 &&
+            Core_DecodeIcmpReplyPacket(
+                recvBuf,
+                bytesRead,
+                probeId,
                 sequence,
                 acceptTimeExceeded,
                 recordRoute,
-                outResult,
-                outRouteCsv,
-                routeBufSize) == 1)
+                &candidate,
+                candidateRoute,
+                (int32_t)sizeof(candidateRoute)) == 1)
         {
+            *outResult = candidate;
             outResult->RttMs = GetElapsedMs(tStart, tNow, freq);
             inet_ntop(AF_INET, &fromAddr.sin_addr, outResult->ReplyIp, sizeof(outResult->ReplyIp));
+            if (outRouteCsv && routeBufSize > 0 && candidateRoute[0] != '\0') {
+                snprintf(outRouteCsv, (size_t)routeBufSize, "%s", candidateRoute);
+            }
             break;
         }
     }
@@ -950,7 +1016,7 @@ NETCORE_API int32_t NETCORE_CALL Core_DnsQuery(
             return -1;
         }
 
-        int waitRes = WaitSocketWithCancel(udpSock, timeoutMs, 0);
+        int waitRes = WaitSocketWithCancel(udpSock, timeoutMs, 0);// Cho phan hoi tu DNS Sever trong khoang timeoutMs (ms) hoac bi huy boi CancellationToken
         if (waitRes != 1) {
             outResult->WsaError = (waitRes == -2) ? WSA_OPERATION_ABORTED : ((waitRes == 0) ? WSAETIMEDOUT : WSAGetLastError());
             closesocket(udpSock);
